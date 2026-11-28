@@ -608,3 +608,106 @@ A soma bate: 129. Frente à inspeção de 25/11 (127), entraram
 `JdbcAccountRepositoryTest.listsAccountsByNameThenCurrency` e
 `ApiEndToEndTest.unexpectedErrorIs500WithoutLeakingInternals`, e o e2e do `Location` passou a
 seguir o header.
+
+---
+
+# Inspeção de 2026-11-28 — etapa 5, sugestão de conta (branch `feat/ai-1-account-suggester`)
+
+Inspeção da branch `feat/ai-1-account-suggester`, que entrega **só o contrato** de sugestão de
+conta por IA: porta no domínio, implementação falsa por palavras-chave e endpoint. Base:
+`origin/main` em `dc9453c`. Nada acima foi reescrito.
+
+## O que mudou
+
+| Item | Antes | Agora |
+|------|-------|-------|
+| Porta de sugestão | não existia | `account/domain/AccountSuggester`: recebe descrição + contas, devolve `Suggestion` |
+| Modelo de resposta | não existia | `account/domain/Suggestion(UUID accountId, double confidence)`, validado em `[0,1]` |
+| Implementação | não existia | `account/infra/KeywordAccountSuggester`: fake determinístico, sem rede |
+| Caso de uso | não existia | `account/application/AccountSuggestionService`, `readOnly`, limiar em `MIN_CONFIDENCE = 0.5` |
+| Endpoint | não existia | `POST /transactions/suggest-account`: `200`, `400`, `502` |
+| Falha de provedor | não tinha status | `SuggestionProviderException` → `502`, com detalhe fixo |
+| `TransactionControllerTest` | 9 testes, controller com 1 dependência | mesmo 9 testes; passou a mockar `AccountSuggestionService` (o controller ganhou a segunda dependência) |
+| Modelo de IA real | — | **não entrou**, por escopo explícito: zero chamada de rede, zero dependência de provedor |
+
+## Garantias provadas por teste
+
+| Garantia | Teste |
+|---|---|
+| `confidence` fora de `[0,1]` e `NaN` são recusados | `SuggestionTest` |
+| Id alucinado pelo provedor vira sugestão vazia com `confidence = 0.0`, não com o valor original | `AccountSuggestionServiceTest.hallucinatedAccountIdBecomesEmptySuggestionWithZeroConfidence` |
+| Abaixo do limiar o id é omitido e `confidence` é preservado; exatamente no limiar, é sugerido | `AccountSuggestionServiceTest` |
+| Sem conta cadastrada o provedor não é chamado | `AccountSuggestionServiceTest.emptyAccountListSkipsTheProviderEntirely` |
+| O fake desempata por nome e depois por id, independente da ordem de entrada | `KeywordAccountSuggesterTest.breaksTiesByNameRegardlessOfInputOrder`, `breaksNameTiesByAccountId` |
+| Descrição com 201 caracteres é `400`; com 200, é aceita | `AccountSuggestionControllerTest`, `AccountSuggestionEndToEndTest` |
+| Falha do provedor é `502` e não vaza causa interna | `AccountSuggestionControllerTest.providerFailureBecomes502`, `providerFailureDoesNotLeakInternals` |
+| Sugerir não grava nada | `AccountSuggestionEndToEndTest` compara a contagem de `account`/`transaction`/`entry` antes e depois; `AccountSuggestionServiceTest.neverWritesAnything` |
+
+## Dois bugs encontrados pelo próprio teste, antes de commitar
+
+Os dois estavam no fake e apareceram como falha vermelha na primeira execução:
+
+1. **Acento removido depois do `split`.** `\p{Alnum}` de Java não considera `á` alfanumérico,
+   então `"padária"` virava `["pad", "ria"]` e nunca casava. Correção: normalizar antes de
+   separar.
+2. **Desempate por `UUID.compareTo` em vez de texto.** É comparação *com sinal* de dois `long`:
+   um id começando em `9` ordena antes de um começando em `1`. Era determinístico, mas não fazia
+   o que o comentário prometia. Correção: comparar `id().toString()`.
+
+Ambos foram reproduzidos isoladamente (`java Cmp.java`, fora do projeto) antes da correção, para
+não confundir bug do fake com bug do teste.
+
+## Dívidas abertas
+
+Tabela única, consolidada a partir das inspeções de 17/11, 19/11, 25/11, 27/11 e 28/11. A coluna
+"registrada em" é a data em que a dívida apareceu no documento pela primeira vez; a inspeção
+corrente repete toda dívida ainda aberta, não só a que nasceu nela.
+
+| Dívida | Registrada em | Status |
+|---|---|---|
+| Lançamentos mutáveis no banco: `UPDATE`/`DELETE` em `entry` aceitos, sem `REVOKE` nem trigger; imutabilidade só no modelo Java | 19/11 | Aberta |
+| Banco não valida balanceamento nem moeda: aceita transação desbalanceada e mistura de moedas; `currency` é `CHAR(3)` sem `CHECK` de formato | 19/11 | Aberta |
+| Bordas do domínio: overflow de `long` fecha transação desbalanceada; `direction = null` conta como crédito; `Entry.id` sem validação de nulidade nem de duplicidade (assimetria com `Transaction.id`) | 19/11 | Aberta |
+| Sem estorno: não há operação, tipo de lançamento nem coluna ligando um lançamento ao original | 19/11 | Aberta |
+| `idempotency_key` global, sem escopo por cliente/conta e sem `CHECK` de tamanho | 19/11 | Aberta |
+| Leitura header + entries em dois statements, sem transação de leitura; escrita concorrente entre os dois pode dar leitura inconsistente | 19/11 | Aberta |
+| Proteção da `main` não verificável: `gh` não está no ambiente e a API responde `401` sem token; a configuração não vive no repositório | 19/11 (inalterada desde 17/11) | Aberta |
+| `GET /accounts` não pagina: devolve a tabela inteira, sem `LIMIT`/`OFFSET` nem envelope com metadados | 25/11 | Aberta |
+| Não há `GET /transactions`: transação só é relida pela chave de idempotência | 25/11 | Aberta |
+| Sem autenticação: qualquer cliente que alcance a porta cria conta e posta transação | 25/11 | Aberta |
+| O teste do `500` depende de o schema não validar ISO 4217: `ApiEndToEndTest.unexpectedErrorIs500WithoutLeakingInternals` grava `currency = 'brl'` direto no banco porque só o construtor de `Account` recusa a moeda | 27/11 | Aberta — gatilho acordado em 27/11: se o `CHECK (currency ~ '[A-Z]{3}')` entrar, o teste é reescrito para injetar falha no adaptador, **não** afrouxado; a garantia de não vazar detalhe interno é o ponto do teste |
+| Sugestão carrega todas as contas em memória (`findAll()`) e entrega a lista inteira ao provedor; sem paginação nem filtro, o custo cresce com o número de contas | 28/11 | Aberta — aceitável enquanto o provedor é o fake; bloqueante antes de plugar modelo real, que receberia um prompt do tamanho da tabela |
+| O fake não entende idioma: casa palavra exata após normalizar caixa e acento, sem plural, `stemming` nem sinônimo ("supermercado" não casa "Mercado", "Mercados" não casa "Mercado") | 28/11 | Aberta — consequência esperada de um fake; o contrato já aceita um modelo real sem mudar de forma |
+| O limiar `0.5` não foi calibrado contra nada: é um número escolhido, não medido; não há avaliação de acerto do fake em nenhum conjunto de descrições | 28/11 | Aberta |
+| Não há teste de que o `502` acontece com um provedor real indisponível: a exceção é injetada via mock, então o caminho "adaptador estoura sozinho" só é coberto pela tradução de `RuntimeException` em `AccountSuggestionService.askProvider` | 28/11 | Aberta |
+
+Fechadas nas inspeções de 25/11, 27/11 e 28/11, e por isso fora da tabela: sem API REST e sem
+camada `application` (19/11), sem porta/adaptador para `Account` (19/11), `application.yaml` sem
+datasource e springdoc sem endpoints (19/11), testes de concorrência no nível do banco (19/11).
+
+`docs/STATUS.md` é histórico por decisão: a seção de 27/11 continua com a contagem daquele dia
+(129); a contagem corrente é a desta seção.
+
+## Resultado do build
+
+```
+$ ./mvnw -B verify
+Tests run: 164, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS
+```
+
+Distribuição, extraída dos relatórios do Surefire (não de `grep` nos fontes — a contagem por
+`grep` deu 160 e ficou errada): `JdbcLedgerRepositoryTest` 13, `JdbcAccountRepositoryTest` 13,
+`AccountControllerTest` 13, `LedgerSchemaTest` 10, `PostTransactionServiceTest` 10,
+`AccountSuggestionControllerTest` 10, `JdbcLedgerRepositoryBalanceTest` 9,
+`TransactionControllerTest` 9, `ApiEndToEndTest` 8, `KeywordAccountSuggesterTest` 8, `LedgerTest`
+7, `IdempotencyContentTest` 7, `AccountTest` 7, `AccountSuggestionServiceTest` 7,
+`TransactionTest` 6, `AccountSuggestionEndToEndTest` 5, `SuggestionTest` 5,
+`CreateAccountCommandTest` 4, `AccountQueryServiceTest` 4, `AccountBalanceServiceTest` 3,
+`AccountBalanceServiceErrorTest` 3, `JdbcLedgerRepositoryConcurrencyTest` 2,
+`LedgerlensApplicationTests` 1.
+
+A soma bate: 164. Frente à inspeção de 27/11 (129), entraram 35 testes: `SuggestionTest` 5,
+`KeywordAccountSuggesterTest` 8, `AccountSuggestionServiceTest` 7,
+`AccountSuggestionControllerTest` 10, `AccountSuggestionEndToEndTest` 5. Nenhum teste existente
+mudou de contagem.

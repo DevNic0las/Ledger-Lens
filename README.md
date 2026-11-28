@@ -13,8 +13,9 @@ Isso importa em contexto fintech porque saldo guardado é saldo que pode divergi
 calculado a partir de lançamentos imutáveis, qualquer inconsistência vira um erro detectável
 na soma, e não um número silenciosamente errado em uma coluna.
 
-> **Estado:** etapas 1 a 4 concluídas — domínio, persistência JDBC, saldo em SQL, idempotência
-> concorrente no banco e **API REST** com criação/leitura de conta e postagem de transação. O
+> **Estado:** etapas 1 a 5 concluídas — domínio, persistência JDBC, saldo em SQL, idempotência
+> concorrente no banco, **API REST** com criação/leitura de conta e postagem de transação, e o
+> **contrato de sugestão de conta por IA** (porta + fake por palavras-chave, sem modelo real). O
 > detalhe por etapa está na seção 5 e no histórico de [`docs/STATUS.md`](docs/STATUS.md).
 
 ## 2. Princípios de design
@@ -51,7 +52,7 @@ Pré-requisitos reais do que existe hoje:
 ./mvnw -B verify
 ```
 
-Resultado nesta inspeção: **129 testes, 0 falhas, `BUILD SUCCESS`**.
+Resultado nesta inspeção: **164 testes, 0 falhas, `BUILD SUCCESS`**.
 
 | Classe | Testes | O que prova |
 |--------|-------:|-------------|
@@ -64,6 +65,11 @@ Resultado nesta inspeção: **129 testes, 0 falhas, `BUILD SUCCESS`**.
 | `AccountBalanceServiceTest` | 3 | Saldo pela aplicação e 404 na conta inexistente |
 | `AccountBalanceServiceErrorTest` | 3 | Falha de infraestrutura propaga e não vira 404 |
 | `AccountQueryServiceTest` | 4 | `findById`/`findAll` contra Postgres; ausência vira 404, lista vazia não |
+| `SuggestionTest` | 5 | `confidence` em `[0,1]`: aceita as bordas, recusa fora, recusa `NaN` |
+| `KeywordAccountSuggesterTest` | 8 | Casamento por palavra, sem caixa/acento, e desempate determinístico (nome, depois id) independente da ordem de entrada |
+| `AccountSuggestionServiceTest` | 7 | Id alucinado vira vazio com `0.0`, limiar de `0.5`, lista vazia não chama o provedor, falha do provedor vira `502`, nada é gravado |
+| `AccountSuggestionControllerTest` | 10 | `POST /transactions/suggest-account`: 200 com sugestão, 200 vazio, 400 (branco, ausente, 201 caracteres, JSON torto), 502 sem vazar interno |
+| `AccountSuggestionEndToEndTest` | 5 | Servidor + Postgres reais; conta sugerida existe no banco e a contagem das 3 tabelas não muda |
 | `TransactionControllerTest` | 9 | Tradução de exceção para 201/200/409/422/400 |
 | `AccountControllerTest` | 13 | `POST /accounts` (201/409/400), `GET /accounts` (200), `GET /accounts/{id}` (200/404/400), `GET /accounts/{id}/balance` (200/404/400) |
 | `ApiEndToEndTest` | 8 | Servidor + Postgres reais: criação e leitura de conta seguindo o `Location`, `500` sem detalhe interno, idempotência, 409, 422, 400, 404 |
@@ -214,11 +220,50 @@ curl -s -w '\nHTTP=%{http_code}\n' $B/accounts/$REV_ID/balance
 
 # 18) saldo de conta inexistente -> 404
 curl -s -w '\nHTTP=%{http_code}\n' $B/accounts/99999999-9999-9999-9999-999999999999/balance
+
+# 19) sugere a conta pela descrição -> 200 com accountId e confidence
+curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+  -H 'Content-Type: application/json' -d '{"description":"Conta Corrente"}'
+
+# 20) descrição sem casamento -> 200 com confidence 0.0 e SEM accountId
+curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+  -H 'Content-Type: application/json' -d '{"description":"Combustível do carro"}'
+
+# 21) descrição em branco -> 400
+curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+  -H 'Content-Type: application/json' -d '{"description":"   "}'
+
+# 22) descrição com 201 caracteres -> 400
+curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+  -H 'Content-Type: application/json' -d "{\"description\":\"$(printf 'a%.0s' {1..201})\"}"
 ```
 
-Executado contra o jar e um Postgres 17 reais, os 18 passos responderam os status acima. Entre
-execuções, limpe o banco: `TRUNCATE TABLE entry, transaction, account` — sem isso o passo 1 não
-devolve `[]` e o passo 4 deixa de ser o primeiro conflito.
+Executado contra o jar e um Postgres 17 reais, os 18 primeiros passos responderam os status
+acima. Os passos 19–22 vêm da etapa 5 e têm cobertura equivalente em
+`AccountSuggestionEndToEndTest`; entre execuções, limpe o banco:
+`TRUNCATE TABLE entry, transaction, account` — sem isso o passo 1 não devolve `[]` e o passo 4
+deixa de ser o primeiro conflito.
+
+### Sugestão de conta
+
+`POST /transactions/suggest-account` responde qual conta existente provavelmente corresponde a
+uma descrição. **É consulta: nunca grava nada.**
+
+```json
+{"description": "Compra no mercado"}
+```
+
+| Status | Quando | Corpo |
+|--------|--------|-------|
+| `200` | sempre que o pedido é válido | `{"accountId": "...", "confidence": 1.0}` |
+| `200` | sem conta, sem casamento, id inexistente ou confiança `< 0.5` | `{"confidence": 0.0}` ou `{"confidence": 0.4}` — sem `accountId` |
+| `400` | corpo inválido: descrição ausente, em branco ou com mais de 200 caracteres; JSON malformado | `application/problem+json` |
+| `502` | o provedor de sugestão falhou | `application/problem+json`, sem detalhe interno |
+
+O `accountId` é **omitido** quando não há sugestão confiável; `confidence` aparece sempre, para
+distinguir "não reconheci nada" (`0.0`) de "reconheci de longe" (por exemplo `0.4`). O limiar
+`0.5` é `AccountSuggestionService.MIN_CONFIDENCE`, constante única e nomeada. A decisão de
+revelar ou não o id é da aplicação, não do provedor.
 
 ## 4. Estrutura de packages
 
@@ -227,11 +272,16 @@ com.github.devnic0las.ledgerlens
 ├── account/api                 AccountController (POST /accounts, GET /accounts,
 │                               GET /accounts/{id}, GET /accounts/{id}/balance)
 ├── account/application         CreateAccountService, CreateAccountCommand,
-│                               AccountQueryService, AccountBalanceService
-├── account/domain              Account, AccountType, AccountRepository (porta)
-├── account/domain/exception    AccountAlreadyExistsException, AccountNotFoundException
-├── account/infra               JdbcAccountRepository (adaptador JDBC)
-├── ledger/api                  TransactionController, ApiExceptionHandler
+│                               AccountQueryService, AccountBalanceService,
+│                               AccountSuggestionService (limiar MIN_CONFIDENCE)
+├── account/domain              Account, AccountType, AccountRepository (porta),
+│                               AccountSuggester (porta), Suggestion
+├── account/domain/exception    AccountAlreadyExistsException, AccountNotFoundException,
+│                               SuggestionProviderException
+├── account/infra               JdbcAccountRepository (adaptador JDBC),
+│                               KeywordAccountSuggester (fake por palavras-chave)
+├── ledger/api                  TransactionController (POST /transactions,
+│                               POST /transactions/suggest-account), ApiExceptionHandler
 ├── ledger/application          PostTransactionService, PostTransactionCommand
 ├── ledger/domain               Ledger, Transaction, Entry, Direction, PostResult,
 │                               LedgerRepository (porta), IdempotencyContent,
@@ -247,8 +297,10 @@ Os subpacotes `account/domain` e `ledger/domain` não têm nenhum import de
 
 O fluxo de dependência é sempre para dentro:
 
-- **`domain`** contém o modelo, as invariantes e as **portas** `LedgerRepository` e
-  `AccountRepository`. Não conhece JDBC, REST, Spring nem `TransactionTemplate`.
+- **`domain`** contém o modelo, as invariantes e as **portas** `LedgerRepository`,
+  `AccountRepository` e `AccountSuggester`. Não conhece JDBC, REST, Spring nem
+  `TransactionTemplate` — e não conhece provedor de IA nenhum: quem decide como sugerir é o
+  adaptador em `infra`.
 - **`application`** depende **só do domínio** e orquestra os casos de uso. É onde vive
   `@Transactional`: a fronteira transacional é uma decisão de caso de uso, não do controller
   nem do adaptador. Nenhuma classe daqui importa algo de `infra`.
@@ -271,10 +323,11 @@ domínio — aceitável hoje, mas a resolver se um dos dois crescer.
 | 3 | Idempotência e atomicidade no banco | **CONCLUÍDA** — `ON CONFLICT DO NOTHING`, concorrência testada, retry em transação do chamador |
 | 4 | API REST | **CONCLUÍDA** — `POST /accounts`, `GET /accounts`, `GET /accounts/{id}`, `GET /accounts/{id}/balance`, `POST /transactions`; erros em RFC 9457 |
 | 5 | Fechamento (e2e + README) | **CONCLUÍDA** — suíte com 129 testes e fluxo `curl` de 18 passos contra servidor e Postgres reais |
+| 6 | IA: contrato de sugestão de conta | **CONCLUÍDA (contrato)** — porta `AccountSuggester`, fake por palavras-chave, `POST /transactions/suggest-account`. **Sem modelo real**: nenhuma chamada de rede, nenhuma dependência de provedor |
 
 O que funciona hoje, pela API e contra o Postgres: criar e ler contas, postar transação com
-idempotência, e consultar saldo derivado. Não há autenticação, paginação, estorno nem
-imutabilidade imposta pelo banco — ver limitações.
+idempotência, consultar saldo derivado e sugerir conta por descrição. Não há autenticação,
+paginação, estorno nem imutabilidade imposta pelo banco — ver limitações.
 
 ## 6. Decisões e limitações
 
@@ -317,6 +370,29 @@ Decisões registradas que afetam o comportamento:
   leitura de atributos depender da query de saldo. `findById` devolve `Optional` na porta e o
   serviço só lança `AccountNotFoundException` no caso vazio — ausência é valor explícito, não
   falha de infraestrutura.
+- **A sugestão de conta é contrato, não modelo.** `AccountSuggester` é uma porta do domínio e a
+  única implementação é `KeywordAccountSuggester`, um fake determinístico por palavras-chave,
+  sem rede. Ele existe para testes e para o demo público continuar funcionando sem chave de API.
+  Trocar por um modelo real é substituir o adaptador: nem a porta nem o serviço mudam.
+- **A aplicação valida o `accountId` que o provedor devolve.** Modelos inventam ids. Um id fora
+  da lista de contas entregues ao provedor vira sugestão vazia com `confidence = 0.0` — **não**
+  com o valor original, que daria a um id falso a mesma credibilidade de um verdadeiro. A mesma
+  lista é consultada e comparada, sem janela entre ler e validar.
+- **Abaixo do limiar o id é omitido, mas `confidence` é mantido.** `0.4` diz "quase"; `0.0` diz
+  "nada". Zerar a confiança no caso de limiar baixo apagaria essa diferença. O limiar é
+  `AccountSuggestionService.MIN_CONFIDENCE` (`0.5`), constante única: quem decide revelar o id é
+  a aplicação, não o provedor.
+- **Falha do provedor é `502`, não `500` e não `200` vazio.** `500` significa "nós quebramos";
+  `502` significa "o serviço do qual dependemos quebrou". O detalhe da resposta é fixo e a causa
+  original fica no log, porque mensagem de provedor pode conter URL interna e fragmento de
+  prompt. Confundir "não sei" com "o provedor caiu" esconderia indisponibilidade atrás de um
+  200.
+- **`confidence` é a única coisa `double` no projeto.** É probabilidade, não dinheiro: não
+  representa quantia, é limitada a `[0,1]` no construtor de `Suggestion` (inclusive `NaN`) e não
+  entra em conta nenhuma. Dinheiro continua sendo `long` de centavos, sem exceção.
+- **O `POST /transactions/suggest-account` não grava.** É `POST` porque carrega um corpo de
+  texto livre e não é cacheável, não porque tenha efeito: o serviço é `readOnly` e o teste e2e
+  compara a contagem de `account`, `transaction` e `entry` antes e depois.
 
 Limitações conhecidas:
 
@@ -340,6 +416,16 @@ Limitações conhecidas:
 - **Leitura header + entries em dois statements.** `findById`/`findByIdempotencyKey` leem o
   cabeçalho e depois os lançamentos sem transação de leitura; uma escrita concorrente entre os
   dois pode produzir leitura inconsistente.
+- **Não há modelo de IA de verdade.** A sugestão é casamento de palavras com o nome da conta:
+  entende sinônimo ("supermercado" não casa "Mercado"), não entende contexto nem valor, e a
+  confiança é a fração de palavras do nome presentes na descrição — não uma probabilidade
+  calibrada. O contrato (porta, `Suggestion`, endpoint) está pronto para receber um modelo real
+  sem mudar de forma.
+- **A sugestão carrega todas as contas em memória.** `AccountSuggestionService` chama
+  `findAll()` e entrega a lista inteira ao provedor. Sem paginação nem filtro, o custo cresce
+  com o número de contas — e um modelo real receberia um prompt do tamanho da tabela.
+- **O fake não tem idioma.** Palavras-chave são casadas por igualdade exata após normalizar
+  caixa e acento; não há stemming, plural nem sinônimo. "Mercados" não casa "Mercado".
 
 ## 7. Próximos passos
 
