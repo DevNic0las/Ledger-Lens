@@ -1,5 +1,6 @@
 package com.github.devnic0las.ledgerlens.ledger.api;
 
+import com.github.devnic0las.ledgerlens.account.application.AccountSuggestionService;
 import com.github.devnic0las.ledgerlens.ledger.application.PostTransactionService;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.AccountsNotFoundException;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.IdempotencyConflictException;
@@ -46,6 +47,14 @@ class TransactionControllerTest {
 
   @MockitoBean
   PostTransactionService service;
+
+  /**
+   * O controller também expõe {@code /suggest-account}, então o slice precisa do bean. Fica
+   * mockado aqui porque o contrato da sugestão tem teste próprio
+   * ({@link AccountSuggestionControllerTest}); este arquivo mede só a postagem.
+   */
+  @MockitoBean
+  AccountSuggestionService suggestionService;
 
   @Test
   void idempotencyConflictBecomes409() throws Exception {

@@ -2,6 +2,7 @@ package com.github.devnic0las.ledgerlens.ledger.api;
 
 import com.github.devnic0las.ledgerlens.account.domain.exception.AccountAlreadyExistsException;
 import com.github.devnic0las.ledgerlens.account.domain.exception.AccountNotFoundException;
+import com.github.devnic0las.ledgerlens.account.domain.exception.SuggestionProviderException;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.AccountsNotFoundException;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.IdempotencyConflictException;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.InvalidEntryException;
@@ -27,6 +28,8 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
  *   <li><b>409</b> — pedido válido que conflita com estado existente: chave de idempotência
  *       reutilizada com outro conteúdo, conta com nome e moeda já existentes.</li>
  *   <li><b>404</b> — recurso lido não existe.</li>
+ *   <li><b>502</b> — o provedor externo de sugestão falhou. Não é bug nosso nem erro do
+ *       cliente: quem está indisponível é o serviço do qual dependemos.</li>
  *   <li><b>500</b> — bug: colisão de PK, estado impossível, {@code IllegalArgumentException}
  *       genérico.</li>
  * </ul>
@@ -74,6 +77,17 @@ class ApiExceptionHandler {
   @ExceptionHandler(IdempotencyConflictException.class)
   ProblemDetail idempotencyConflict(IdempotencyConflictException exception) {
     return problem(HttpStatus.CONFLICT, "Idempotency key conflict", exception.getMessage());
+  }
+
+  /**
+   * Falha do provedor de sugestão. O {@code detail} é fixo: a causa original fica no log e
+   * nunca no corpo. Uma mensagem de provedor pode conter URL interna, nome de modelo ou
+   * fragmento de prompt, e nada disso pertence à resposta HTTP.
+   */
+  @ExceptionHandler(SuggestionProviderException.class)
+  ProblemDetail suggestionProviderFailed(SuggestionProviderException exception) {
+    return problem(HttpStatus.BAD_GATEWAY, "Suggestion provider failed",
+            "The account suggestion provider is currently unavailable");
   }
 
   /** JSON malformado ou valor que não converte para o tipo do campo. */
