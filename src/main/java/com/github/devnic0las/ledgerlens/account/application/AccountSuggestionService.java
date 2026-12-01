@@ -1,12 +1,10 @@
 package com.github.devnic0las.ledgerlens.account.application;
 
 import com.github.devnic0las.ledgerlens.account.domain.Account;
-import com.github.devnic0las.ledgerlens.account.domain.AccountRepository;
 import com.github.devnic0las.ledgerlens.account.domain.AccountSuggester;
 import com.github.devnic0las.ledgerlens.account.domain.Suggestion;
 import com.github.devnic0las.ledgerlens.account.domain.exception.SuggestionProviderException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Set;
@@ -32,8 +30,10 @@ import java.util.stream.Collectors;
  *       cliente veja o quão perto chegou.</li>
  * </ol>
  *
- * <p>{@code @Transactional(readOnly = true)}: o caso de uso é de leitura e não pode gravar.
- * A anotação é a declaração, os testes provam a ausência de escrita.
+ * <p><b>Não grava.</b> A leitura fica em {@link CandidateAccountReader}, que demarca a
+ * transação; o provedor é chamado <b>depois</b> que ela fecha. Chamada remota não segura
+ * conexão de banco, e a auto-invocação que anularia o {@code @Transactional} é evitada por
+ * ser outro bean.
  */
 @Service
 public class AccountSuggestionService {
@@ -45,12 +45,12 @@ public class AccountSuggestionService {
    */
   public static final double MIN_CONFIDENCE = 0.5;
 
-  private final AccountRepository accountRepository;
+  private final CandidateAccountReader candidateAccountReader;
   private final AccountSuggester accountSuggester;
 
-  public AccountSuggestionService(AccountRepository accountRepository,
+  public AccountSuggestionService(CandidateAccountReader candidateAccountReader,
                                   AccountSuggester accountSuggester) {
-    this.accountRepository = accountRepository;
+    this.candidateAccountReader = candidateAccountReader;
     this.accountSuggester = accountSuggester;
   }
 
@@ -61,9 +61,8 @@ public class AccountSuggestionService {
    *         não é mascarada como sugestão vazia. "Não sei" e "o provedor caiu" são respostas
    *         diferentes: confundi-las esconderia uma falha de infraestrutura atrás de um 200.
    */
-  @Transactional(readOnly = true)
   public Suggestion suggest(String description) {
-    List<Account> accounts = accountRepository.findAll();
+    List<Account> accounts = candidateAccountReader.read();
 
     if (accounts.isEmpty()) {
       return Suggestion.empty();
@@ -75,8 +74,11 @@ public class AccountSuggestionService {
       return suggestion;
     }
 
-    // Comparação contra exatamente as contas entregues ao provedor: não há janela entre
-    // consultar e validar, então uma conta criada no meio do caminho não é aceita por engano.
+    // Comparação contra exatamente as contas entregues ao provedor — a mesma lista, já em
+    // memória. Uma conta criada depois da leitura não entra por engano. Vale notar que a
+    // leitura e a validação não são mais o mesmo instante (a transação fecha antes da chamada):
+    // uma conta apagada nesse intervalo ainda seria sugerida, e o cliente receberia 404 ao
+    // usá-la. É o custo aceito para não segurar conexão durante a espera do provedor.
     if (!knownIds(accounts).contains(suggestion.accountId())) {
       return Suggestion.empty();
     }

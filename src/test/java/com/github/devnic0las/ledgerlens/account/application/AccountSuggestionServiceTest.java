@@ -1,8 +1,8 @@
 package com.github.devnic0las.ledgerlens.account.application;
 
 import com.github.devnic0las.ledgerlens.account.domain.Account;
-import com.github.devnic0las.ledgerlens.account.domain.AccountRepository;
 import com.github.devnic0las.ledgerlens.account.domain.AccountSuggester;
+import com.github.devnic0las.ledgerlens.account.domain.AccountRepository;
 import com.github.devnic0las.ledgerlens.account.domain.AccountType;
 import com.github.devnic0las.ledgerlens.account.domain.Suggestion;
 import com.github.devnic0las.ledgerlens.account.domain.exception.SuggestionProviderException;
@@ -37,6 +37,10 @@ class AccountSuggestionServiceTest {
   private static final UUID MARKET_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
 
   @Mock
+  CandidateAccountReader candidateAccountReader;
+
+  /** Só o teste de escrita usa o repositório: ele prova a garantia um nível abaixo do serviço. */
+  @Mock
   AccountRepository accountRepository;
 
   @Mock
@@ -47,7 +51,7 @@ class AccountSuggestionServiceTest {
 
   @Test
   void returnsTheSuggestionWhenTheAccountExists() {
-    when(accountRepository.findAll()).thenReturn(List.of(market()));
+    when(candidateAccountReader.read()).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenReturn(new Suggestion(MARKET_ID, 1.0));
 
     var suggestion = service.suggest("Compra no mercado");
@@ -60,7 +64,7 @@ class AccountSuggestionServiceTest {
   @Test
   void hallucinatedAccountIdBecomesEmptySuggestionWithZeroConfidence() {
     var invented = UUID.randomUUID();
-    when(accountRepository.findAll()).thenReturn(List.of(market()));
+    when(candidateAccountReader.read()).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenReturn(new Suggestion(invented, 0.9));
 
     var suggestion = service.suggest("Compra no mercado");
@@ -76,7 +80,7 @@ class AccountSuggestionServiceTest {
     // não é comparável por igualdade exata e o teste passaria a medir outra coisa.
     double belowThreshold = 0.4;
     assertTrue(belowThreshold < AccountSuggestionService.MIN_CONFIDENCE);
-    when(accountRepository.findAll()).thenReturn(List.of(market()));
+    when(candidateAccountReader.read()).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenReturn(new Suggestion(MARKET_ID, belowThreshold));
 
     var suggestion = service.suggest("Compra no mercadinho");
@@ -87,7 +91,7 @@ class AccountSuggestionServiceTest {
 
   @Test
   void confidenceExactlyAtTheThresholdIsSuggested() {
-    when(accountRepository.findAll()).thenReturn(List.of(market()));
+    when(candidateAccountReader.read()).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList()))
             .thenReturn(new Suggestion(MARKET_ID, AccountSuggestionService.MIN_CONFIDENCE));
 
@@ -97,7 +101,7 @@ class AccountSuggestionServiceTest {
   /** Sem conta cadastrada não há o que sugerir: o provedor nem é chamado. */
   @Test
   void emptyAccountListSkipsTheProviderEntirely() {
-    when(accountRepository.findAll()).thenReturn(List.of());
+    when(candidateAccountReader.read()).thenReturn(List.of());
 
     var suggestion = service.suggest("Compra no mercado");
 
@@ -113,7 +117,7 @@ class AccountSuggestionServiceTest {
   @Test
   void providerFailureBecomesSuggestionProviderException() {
     var cause = new IllegalStateException("provider offline");
-    when(accountRepository.findAll()).thenReturn(List.of(market()));
+    when(candidateAccountReader.read()).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenThrow(cause);
 
     var thrown = assertThrows(SuggestionProviderException.class, () -> service.suggest("Compra"));
@@ -126,10 +130,16 @@ class AccountSuggestionServiceTest {
   void neverWritesAnything() {
     when(accountRepository.findAll()).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenReturn(Suggestion.empty());
+    // Serviço real sobre o leitor real: a única porta de persistência do caminho de sugestão
+    // é o CandidateAccountReader, que só expõe leitura. A verificação de save no repositório
+    // prova que nada abaixo dele escreve, nem por acidente.
+    var underTest = new AccountSuggestionService(
+            new CandidateAccountReader(accountRepository), suggester);
 
-    service.suggest("Compra no mercado");
+    underTest.suggest("Compra no mercado");
 
     verify(accountRepository, never()).save(any(Account.class));
+    verify(accountRepository, never()).findAllByIds(any());
   }
 
   private static Account market() {
