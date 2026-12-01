@@ -16,3 +16,11 @@ spring:
     # O schema é 100% Flyway: a V1 cria account/transaction/entry e a V2 a unicidade de
     # nome por moeda. Migração roda no boot.
     enabled: true
+  mvc:
+    problemdetails:
+      # Liga o handler de erros do próprio Spring no formato RFC 9457. Sem isto, os
+      # ProblemDetail dos nossos @ExceptionHandler continuam valendo, mas os erros que nenhum
+      # handler nosso cobre (405, 415, 406, rota inexistente) saem no formato legado
+      # (timestamp/error/path) e em application/json. O default do Boot é false; a promessa
+      # do README só vale com esta linha e é provada em ProblemDetailsEndToEndTest.
+      enabled: true
