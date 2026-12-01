@@ -3,7 +3,6 @@ package com.github.devnic0las.ledgerlens.account.infra;
 import com.github.devnic0las.ledgerlens.account.domain.Account;
 import com.github.devnic0las.ledgerlens.account.domain.AccountSuggester;
 import com.github.devnic0las.ledgerlens.account.domain.Suggestion;
-import org.springframework.stereotype.Component;
 
 import java.text.Normalizer;
 import java.util.Comparator;
@@ -31,7 +30,6 @@ import java.util.Set;
  * da lista de entrada <b>não</b> influencia o resultado — sem isso, dois clientes com a mesma
  * descrição receberiam contas diferentes conforme a ordem em que o banco devolveu as linhas.
  */
-@Component
 public class KeywordAccountSuggester implements AccountSuggester {
 
   @Override

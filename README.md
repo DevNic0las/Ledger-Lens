@@ -265,6 +265,37 @@ distinguir "não reconheci nada" (`0.0`) de "reconheci de longe" (por exemplo `0
 `0.5` é `AccountSuggestionService.MIN_CONFIDENCE`, constante única e nomeada. A decisão de
 revelar ou não o id é da aplicação, não do provedor.
 
+#### Qual provedor responde
+
+Dois adaptadores implementam a mesma porta `AccountSuggester`, e a escolha é uma só variável:
+
+| Configuração | Adaptador | Rede |
+|---|---|---|
+| sem `LEDGERLENS_SUGGESTER_API_KEY` (padrão) | `KeywordAccountSuggester` — casamento de palavras | nenhuma |
+| com `LEDGERLENS_SUGGESTER_API_KEY` | `HttpAccountSuggester` — modelo remoto | sim |
+
+```bash
+LEDGERLENS_SUGGESTER_API_KEY=sk-... \
+LEDGERLENS_SUGGESTER_MODEL=gpt-4o-mini \
+LEDGERLENS_SUGGESTER_BASE_URL=https://api.openai.com \
+./mvnw spring-boot:run
+```
+
+| Propriedade (env) | Default | Para que serve |
+|---|---|---|
+| `ledgerlens.suggester.api-key` (`LEDGERLENS_SUGGESTER_API_KEY`) | vazio | ausente ou em branco ⇒ fake. **Sem default no YAML**: chave versionada é chave vazada |
+| `ledgerlens.suggester.base-url` (`LEDGERLENS_SUGGESTER_BASE_URL`) | `https://api.openai.com` | provedor compatível com *chat completions*; trocar de fornecedor é trocar a URL |
+| `ledgerlens.suggester.model` (`LEDGERLENS_SUGGESTER_MODEL`) | `gpt-4o-mini` | nome do modelo no provedor |
+| `ledgerlens.suggester.timeout-ms` (`LEDGERLENS_SUGGESTER_TIMEOUT_MS`) | `10000` | tempo máximo da chamada; estourar é `502`, não `500` |
+
+O adaptador HTTP não muda o contrato: mesma `Suggestion`, mesma validação de id na aplicação,
+mesmo `502` em falha. Ele **não** julga se o id existe — isso continua sendo da aplicação — e
+**não** aplica o limiar. Toda resposta fora do esperado (status de erro, envelope sem
+`content`, conteúdo que não é JSON, UUID malformado, `confidence` fora de `[0,1]`, timeout, host
+inalcançável) vira `SuggestionProviderException` e, na borda, `502`. Devolver `200` vazio nesses
+casos esconderia indisponibilidade atrás de sucesso.
+
+
 ## 4. Estrutura de packages
 
 ```
@@ -279,7 +310,9 @@ com.github.devnic0las.ledgerlens
 ├── account/domain/exception    AccountAlreadyExistsException, AccountNotFoundException,
 │                               SuggestionProviderException
 ├── account/infra               JdbcAccountRepository (adaptador JDBC),
-│                               KeywordAccountSuggester (fake por palavras-chave)
+│                               KeywordAccountSuggester (fake por palavras-chave),
+│                               HttpAccountSuggester (modelo remoto),
+│                               SuggesterConfiguration (escolhe um dos dois)
 ├── ledger/api                  TransactionController (POST /transactions,
 │                               POST /transactions/suggest-account), ApiExceptionHandler
 ├── ledger/application          PostTransactionService, PostTransactionCommand
@@ -323,7 +356,8 @@ domínio — aceitável hoje, mas a resolver se um dos dois crescer.
 | 3 | Idempotência e atomicidade no banco | **CONCLUÍDA** — `ON CONFLICT DO NOTHING`, concorrência testada, retry em transação do chamador |
 | 4 | API REST | **CONCLUÍDA** — `POST /accounts`, `GET /accounts`, `GET /accounts/{id}`, `GET /accounts/{id}/balance`, `POST /transactions`; erros em RFC 9457 |
 | 5 | Fechamento (e2e + README) | **CONCLUÍDA** — suíte com 129 testes e fluxo `curl` de 18 passos contra servidor e Postgres reais |
-| 6 | IA: contrato de sugestão de conta | **CONCLUÍDA (contrato)** — porta `AccountSuggester`, fake por palavras-chave, `POST /transactions/suggest-account`. **Sem modelo real**: nenhuma chamada de rede, nenhuma dependência de provedor |
+| 6 | IA: contrato de sugestão de conta | **CONCLUÍDA (contrato)** — porta `AccountSuggester`, `Suggestion`, `POST /transactions/suggest-account`, validado contra id alucinado |
+| 7 | IA: adaptador de modelo real | **CONCLUÍDA (adaptador)** — `HttpAccountSuggester` (chat completions), ativado por `LEDGERLENS_SUGGESTER_API_KEY`; **fake continua o padrão** sem chave. Nenhum modelo é exercitado na suíte: os testes falam com um `HttpServer` local |
 
 O que funciona hoje, pela API e contra o Postgres: criar e ler contas, postar transação com
 idempotência, consultar saldo derivado e sugerir conta por descrição. Não há autenticação,
@@ -416,14 +450,21 @@ Limitações conhecidas:
 - **Leitura header + entries em dois statements.** `findById`/`findByIdempotencyKey` leem o
   cabeçalho e depois os lançamentos sem transação de leitura; uma escrita concorrente entre os
   dois pode produzir leitura inconsistente.
-- **Não há modelo de IA de verdade.** A sugestão é casamento de palavras com o nome da conta:
-  entende sinônimo ("supermercado" não casa "Mercado"), não entende contexto nem valor, e a
-  confiança é a fração de palavras do nome presentes na descrição — não uma probabilidade
-  calibrada. O contrato (porta, `Suggestion`, endpoint) está pronto para receber um modelo real
-  sem mudar de forma.
+- **O modelo real existe, mas não é o padrão nem é exercitado pela suíte.** `HttpAccountSuggester`
+  só é criado com `LEDGERLENS_SUGGESTER_API_KEY`; sem chave vale o fake por palavras-chave. Os
+  testes do adaptador usam um `HttpServer` local e JSON fixo: provam o protocolo, a tradução de
+  falha e o parse, **não** a qualidade da sugestão de um modelo real. Nenhum teste chama
+  provedor externo — a suíte continua sem rede e sem chave.
+- **A confiança de um modelo não é calibrada.** O fake devolve a fração de palavras do nome da
+  conta presentes na descrição; um modelo devolve o que ele mesmo estimar. Nada garante que
+  `0.9` signifique 90% de acerto, e o limiar `0.5` continua sendo um número escolhido, não
+  medido — nem para o fake, nem para o modelo. Falta um conjunto de descrições com conta
+  esperada para medir acerto.
 - **A sugestão carrega todas as contas em memória.** `AccountSuggestionService` chama
   `findAll()` e entrega a lista inteira ao provedor. Sem paginação nem filtro, o custo cresce
-  com o número de contas — e um modelo real receberia um prompt do tamanho da tabela.
+  com o número de contas. Com o fake isso era irrelevante; **com o adaptador HTTP virou custo
+  por token**, e o prompt cresce linearmente com a tabela. É o bloqueante antes de ligar o
+  modelo real em produção — não do adaptador existir, mas de ele ser ligado.
 - **O fake não tem idioma.** Palavras-chave são casadas por igualdade exata após normalizar
   caixa e acento; não há stemming, plural nem sinônimo. "Mercados" não casa "Mercado".
 
@@ -433,11 +474,14 @@ Somente o que está pendente, na ordem do plano:
 
 A etapa do ledger está fechada. O que resta, fora deste escopo:
 
-1. **Paginação em `GET /accounts`** e um `GET /transactions` para o histórico — hoje a única
+1. **Filtro de contas candidatas antes do provedor.** O adaptador HTTP está pronto, mas recebe
+   a tabela inteira: pré-selecionar candidatas é o que evita um prompt do tamanho do banco e o
+   gasto por token proporcional a ele.
+2. **Paginação em `GET /accounts`** e um `GET /transactions` para o histórico — hoje a única
    leitura de transação é pela chave de idempotência.
-2. **Autenticação e escopo por cliente** — hoje qualquer um que alcance a porta escreve no razão.
-3. **Correções de integridade** (PRs separados): imutabilidade no banco, validação de moeda no
+3. **Autenticação e escopo por cliente** — hoje qualquer um que alcance a porta escreve no razão.
+4. **Correções de integridade** (PRs separados): imutabilidade no banco, validação de moeda no
    schema, bordas de `long`/`null` no domínio, escopo da chave de idempotência.
-4. **`Entry.id` repetido dentro da transação** não é rejeitado — dívida conhecida, registrada em
+5. **`Entry.id` repetido dentro da transação** não é rejeitado — dívida conhecida, registrada em
    [`docs/STATUS.md`](docs/STATUS.md).
-5. **Documentar a proteção de branch** no GitHub (o `README` não cobre regras de merge).
+6. **Documentar a proteção de branch** no GitHub (o `README` não cobre regras de merge).
