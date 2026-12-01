@@ -86,6 +86,38 @@ class ProblemDetailsEndToEndTest {
   }
 
   /**
+   * O {@code 500} é a exceção conhecida e <b>deliberada</b>: a propriedade
+   * {@code spring.mvc.problemdetails.enabled} cobre os {@code ErrorResponse} do Spring MVC
+   * (405, 415, 406, rota inexistente), mas um erro não tratado vai para o
+   * {@code BasicErrorController}, fora daquele handler. Ele continua em {@code application/json}
+   * no formato {@code timestamp/status/error/path}.
+   *
+   * <p>Este teste fixa as duas metades: o formato legado <b>e</b> a ausência de vazamento
+   * interno. Se algum dia o 500 passar a sair em {@code problem+json}, o teste falha e a
+   * decisão volta à mesa — em vez de a documentação divergir do comportamento em silêncio.
+   */
+  @Test
+  void unexpectedErrorStaysLegacyJsonWithoutLeakingInternals() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var id = UUID.randomUUID();
+    jdbc.sql("INSERT INTO account (id, name, type, currency) VALUES (:id, 'Caixa', 'ASSET', 'brl')")
+            .param("id", id)
+            .update();
+
+    var response = send(HttpRequest.newBuilder(uri("/accounts/" + id)).GET());
+
+    assertEquals(500, response.statusCode(), response.body());
+    var contentType = response.headers().firstValue("Content-Type").orElse("");
+    assertTrue(contentType.contains("application/json"),
+            "500 deveria seguir no formato legado, veio: " + contentType);
+    var body = response.body();
+    assertTrue(body.contains("\"status\":500"), "corpo sem status: " + body);
+    assertTrue(!body.contains("java.") && !body.contains("at com.github")
+                    && !body.contains("Account currency") && !body.toLowerCase().contains("exception"),
+            "500 vazou detalhe interno: " + body);
+  }
+
+  /**
    * Toda resposta de erro precisa declarar o tipo e ter o campo {@code status} do RFC 9457.
    * O corpo legado do Boot não tem {@code status}/{@code detail} no mesmo formato, então os
    * dois sinais juntos separam RFC 9457 de "JSON qualquer".
