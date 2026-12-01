@@ -118,15 +118,23 @@ A aplicação sobe em `http://localhost:8080`. Endpoints da etapa 4:
 | `GET /v3/api-docs` | `200`, agora com os paths reais |
 | qualquer endpoint | `500` erro inesperado (bug, estado impossível) · corpo sem detalhe interno: sem stack trace, sem nome de exceção, sem mensagem de código |
 
-Erros usam RFC 9457 (`application/problem+json`). A única exceção é o `500`, que vem do
-tratamento padrão do Spring e não de um handler nosso: o corpo é
-`{"timestamp":...,"status":500,"error":"Internal Server Error","path":...}`, sem `detail` e sem
-`message` — nada de stack trace, nome de classe ou mensagem de exceção. Isso é deliberado: não
-existe `@ExceptionHandler` para `IllegalArgumentException` genérico, porque transformar bug de
-programação em "o pedido do cliente está errado" (`422`) esconde o defeito. O caminho é provado
-ponta a ponta em `ApiEndToEndTest.unexpectedErrorIs500WithoutLeakingInternals`, que grava uma
-linha que o domínio recusaria e confere que o corpo não contém `java.`, `at com.github` nem
-texto de exceção.
+Erros usam RFC 9457 (`application/problem+json`). Isso inclui os erros que **nenhum** handler
+nosso trata — 405, 415, 406 e rota inexistente —, porque `spring.mvc.problemdetails.enabled`
+está ligado em `application.yaml`. O default do Boot é `false`; sem essa linha, esses erros
+saem no formato legado (`timestamp/error/path`) em `application/json`, mesmo com os handlers de
+negócio funcionando. Os dois lados são provados em `ProblemDetailsEndToEndTest`.
+
+A única exceção é o `500`, que vem do tratamento padrão do Spring e não de um handler nosso: o
+corpo é `{"timestamp":...,"status":500,"error":"Internal Server Error","path":...}`, sem
+`detail` e sem `message` — nada de stack trace, nome de classe ou mensagem de exceção. A
+propriedade acima **não** muda esse caso: erro não tratado vai para o `BasicErrorController`,
+fora do handler que ela habilita, e o teste fixa esse formato de propósito. Isso é deliberado:
+não existe `@ExceptionHandler` para `IllegalArgumentException` genérico, porque transformar bug
+de programação em "o pedido do cliente está errado" (`422`) esconde o defeito. O caminho é
+provado ponta a ponta em `ApiEndToEndTest.unexpectedErrorIs500WithoutLeakingInternals` e em
+`ProblemDetailsEndToEndTest.unexpectedErrorStaysLegacyJsonWithoutLeakingInternals`, que gravam
+uma linha que o domínio recusaria e conferem que o corpo não contém `java.`, `at com.github`
+nem texto de exceção.
 
 O `POST /accounts` não aceita `id` no corpo: o servidor gera, então o cliente não colide com
 PK. O conflito de nome é decidido pela constraint `account_name_currency_key` (migration `V2`),
@@ -258,6 +266,7 @@ uma descrição. **É consulta: nunca grava nada.**
 | `200` | sempre que o pedido é válido | `{"accountId": "...", "confidence": 1.0}` |
 | `200` | sem conta, sem casamento, id inexistente ou confiança `< 0.5` | `{"confidence": 0.0}` ou `{"confidence": 0.4}` — sem `accountId` |
 | `400` | corpo inválido: descrição ausente, em branco ou com mais de 200 caracteres; JSON malformado | `application/problem+json` |
+| `405`/`415` | método ou media type errado, tratados pelo próprio Spring | `application/problem+json` pela propriedade `spring.mvc.problemdetails.enabled` |
 | `502` | o provedor de sugestão falhou | `application/problem+json`, sem detalhe interno |
 
 O `accountId` é **omitido** quando não há sugestão confiável; `confidence` aparece sempre, para
@@ -304,7 +313,8 @@ com.github.devnic0las.ledgerlens
 │                               GET /accounts/{id}, GET /accounts/{id}/balance)
 ├── account/application         CreateAccountService, CreateAccountCommand,
 │                               AccountQueryService, AccountBalanceService,
-│                               AccountSuggestionService (limiar MIN_CONFIDENCE)
+│                               AccountSuggestionService (limiar MIN_CONFIDENCE),
+│                               CandidateAccountReader (transação curta da leitura)
 ├── account/domain              Account, AccountType, AccountRepository (porta),
 │                               AccountSuggester (porta), Suggestion
 ├── account/domain/exception    AccountAlreadyExistsException, AccountNotFoundException,
@@ -404,6 +414,14 @@ Decisões registradas que afetam o comportamento:
   leitura de atributos depender da query de saldo. `findById` devolve `Optional` na porta e o
   serviço só lança `AccountNotFoundException` no caso vazio — ausência é valor explícito, não
   falha de infraestrutura.
+- **A leitura das candidatas e a chamada ao provedor são transações diferentes.** A leitura
+  fica em `CandidateAccountReader`, com `@Transactional(readOnly = true)`; o provedor é
+  chamado depois que ela fecha. Com o fake isso era irrelevante, mas o adaptador HTTP espera
+  até `timeout-ms` — uma chamada de rede dentro da transação seguraria a conexão do banco
+  durante toda a espera. A leitura está num bean separado de propósito: `@Transactional` num
+  método auto-invocado é ignorado pelo proxy do Spring, e a transação simplesmente não
+  existiria. O custo aceito é que uma conta apagada entre a leitura e a validação ainda é
+  sugerida, e o cliente recebe `404` ao usá-la.
 - **A sugestão de conta é contrato, não modelo.** `AccountSuggester` é uma porta do domínio e a
   única implementação é `KeywordAccountSuggester`, um fake determinístico por palavras-chave,
   sem rede. Ele existe para testes e para o demo público continuar funcionando sem chave de API.
