@@ -39,6 +39,9 @@ class AccountSuggestionServiceTest {
   @Mock
   CandidateAccountReader candidateAccountReader;
 
+  @Mock
+  CandidateAccountSelector selector;
+
   /** Só o teste de escrita usa o repositório: ele prova a garantia um nível abaixo do serviço. */
   @Mock
   AccountRepository accountRepository;
@@ -52,6 +55,7 @@ class AccountSuggestionServiceTest {
   @Test
   void returnsTheSuggestionWhenTheAccountExists() {
     when(candidateAccountReader.read()).thenReturn(List.of(market()));
+    when(selector.select(anyString(), anyList())).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenReturn(new Suggestion(MARKET_ID, 1.0));
 
     var suggestion = service.suggest("Compra no mercado");
@@ -65,12 +69,33 @@ class AccountSuggestionServiceTest {
   void hallucinatedAccountIdBecomesEmptySuggestionWithZeroConfidence() {
     var invented = UUID.randomUUID();
     when(candidateAccountReader.read()).thenReturn(List.of(market()));
+    when(selector.select(anyString(), anyList())).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenReturn(new Suggestion(invented, 0.9));
 
     var suggestion = service.suggest("Compra no mercado");
 
     assertNull(suggestion.accountId());
     assertEquals(0.0, suggestion.confidence(), "id inexistente zera a confiança, não a repassa");
+  }
+
+  /**
+   * O id é validado contra as candidatas <b>enviadas ao provedor</b>, não contra a tabela
+   * inteira. Uma conta que existe mas ficou fora do corte não volta como sugestão: o provedor
+   * nunca a viu, então um id dela só pode ter sido inventado.
+   */
+  @Test
+  void idOutsideTheSentCandidatesIsDiscardedEvenIfItExists() {
+    var outsideTheCut = UUID.fromString("33333333-3333-3333-3333-333333333333");
+    var outside = new Account(outsideTheCut, "Fora do corte", "BRL", AccountType.EXPENSE);
+    when(candidateAccountReader.read()).thenReturn(List.of(market(), outside));
+    when(selector.select(anyString(), anyList())).thenReturn(List.of(market()));
+    when(suggester.suggest(anyString(), anyList()))
+            .thenReturn(new Suggestion(outsideTheCut, 0.9));
+
+    var suggestion = service.suggest("Compra no mercado");
+
+    assertNull(suggestion.accountId());
+    assertEquals(0.0, suggestion.confidence());
   }
 
   /** Confiança baixa mantém o valor calculado: o cliente vê o quão perto a sugestão chegou. */
@@ -81,6 +106,7 @@ class AccountSuggestionServiceTest {
     double belowThreshold = 0.4;
     assertTrue(belowThreshold < AccountSuggestionService.MIN_CONFIDENCE);
     when(candidateAccountReader.read()).thenReturn(List.of(market()));
+    when(selector.select(anyString(), anyList())).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenReturn(new Suggestion(MARKET_ID, belowThreshold));
 
     var suggestion = service.suggest("Compra no mercadinho");
@@ -92,6 +118,7 @@ class AccountSuggestionServiceTest {
   @Test
   void confidenceExactlyAtTheThresholdIsSuggested() {
     when(candidateAccountReader.read()).thenReturn(List.of(market()));
+    when(selector.select(anyString(), anyList())).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList()))
             .thenReturn(new Suggestion(MARKET_ID, AccountSuggestionService.MIN_CONFIDENCE));
 
@@ -118,6 +145,7 @@ class AccountSuggestionServiceTest {
   void providerFailureBecomesSuggestionProviderException() {
     var cause = new IllegalStateException("provider offline");
     when(candidateAccountReader.read()).thenReturn(List.of(market()));
+    when(selector.select(anyString(), anyList())).thenReturn(List.of(market()));
     when(suggester.suggest(anyString(), anyList())).thenThrow(cause);
 
     var thrown = assertThrows(SuggestionProviderException.class, () -> service.suggest("Compra"));
@@ -134,7 +162,9 @@ class AccountSuggestionServiceTest {
     // é o CandidateAccountReader, que só expõe leitura. A verificação de save no repositório
     // prova que nada abaixo dele escreve, nem por acidente.
     var underTest = new AccountSuggestionService(
-            new CandidateAccountReader(accountRepository), suggester);
+            new CandidateAccountReader(accountRepository),
+            new CandidateAccountSelector(30),
+            suggester);
 
     underTest.suggest("Compra no mercado");
 

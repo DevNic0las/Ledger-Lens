@@ -296,6 +296,7 @@ LEDGERLENS_SUGGESTER_BASE_URL=https://api.openai.com \
 | `ledgerlens.suggester.base-url` (`LEDGERLENS_SUGGESTER_BASE_URL`) | `https://api.openai.com` | provedor compatível com *chat completions*; trocar de fornecedor é trocar a URL |
 | `ledgerlens.suggester.model` (`LEDGERLENS_SUGGESTER_MODEL`) | `gpt-4o-mini` | nome do modelo no provedor |
 | `ledgerlens.suggester.timeout-ms` (`LEDGERLENS_SUGGESTER_TIMEOUT_MS`) | `10000` | tempo máximo da chamada; estourar é `502`, não `500` |
+| `ledgerlens.suggester.max-candidates` (`LEDGERLENS_SUGGESTER_MAX_CANDIDATES`) | `30` | quantas contas vão no prompt; o corte põe as que casam com a descrição primeiro |
 
 O adaptador HTTP não muda o contrato: mesma `Suggestion`, mesma validação de id na aplicação,
 mesmo `502` em falha. Ele **não** julga se o id existe — isso continua sendo da aplicação — e
@@ -314,7 +315,8 @@ com.github.devnic0las.ledgerlens
 ├── account/application         CreateAccountService, CreateAccountCommand,
 │                               AccountQueryService, AccountBalanceService,
 │                               AccountSuggestionService (limiar MIN_CONFIDENCE),
-│                               CandidateAccountReader (transação curta da leitura)
+│                               CandidateAccountReader (transação curta da leitura),
+│                               CandidateAccountSelector (corte do prompt)
 ├── account/domain              Account, AccountType, AccountRepository (porta),
 │                               AccountSuggester (porta), Suggestion
 ├── account/domain/exception    AccountAlreadyExistsException, AccountNotFoundException,
@@ -368,6 +370,7 @@ domínio — aceitável hoje, mas a resolver se um dos dois crescer.
 | 5 | Fechamento (e2e + README) | **CONCLUÍDA** — suíte com 129 testes e fluxo `curl` de 18 passos contra servidor e Postgres reais |
 | 6 | IA: contrato de sugestão de conta | **CONCLUÍDA (contrato)** — porta `AccountSuggester`, `Suggestion`, `POST /transactions/suggest-account`, validado contra id alucinado |
 | 7 | IA: adaptador de modelo real | **CONCLUÍDA (adaptador)** — `HttpAccountSuggester` (chat completions), ativado por `LEDGERLENS_SUGGESTER_API_KEY`; **fake continua o padrão** sem chave. Nenhum modelo é exercitado na suíte: os testes falam com um `HttpServer` local |
+| 8 | IA: corte de candidatas | **CONCLUÍDA (corte)** — `CandidateAccountSelector` limita o prompt a 30 contas por padrão, priorizando as que casam com a descrição. O corte é em memória: a leitura ainda traz a tabela inteira |
 
 O que funciona hoje, pela API e contra o Postgres: criar e ler contas, postar transação com
 idempotência, consultar saldo derivado e sugerir conta por descrição. Não há autenticação,
@@ -478,11 +481,14 @@ Limitações conhecidas:
   `0.9` signifique 90% de acerto, e o limiar `0.5` continua sendo um número escolhido, não
   medido — nem para o fake, nem para o modelo. Falta um conjunto de descrições com conta
   esperada para medir acerto.
-- **A sugestão carrega todas as contas em memória.** `AccountSuggestionService` chama
-  `findAll()` e entrega a lista inteira ao provedor. Sem paginação nem filtro, o custo cresce
-  com o número de contas. Com o fake isso era irrelevante; **com o adaptador HTTP virou custo
-  por token**, e o prompt cresce linearmente com a tabela. É o bloqueante antes de ligar o
-  modelo real em produção — não do adaptador existir, mas de ele ser ligado.
+- **O corte de candidatas é em memória.** `CandidateAccountSelector` recebe `findAll()` e
+  entrega no máximo `ledgerlens.suggester.max-candidates` contas (default 30), com as que casam
+  com a descrição primeiro. O prompt parou de crescer com a tabela, mas a **leitura** continua
+  trazendo todas as contas a cada sugestão: o custo de banco ainda cresce, só o de token parou.
+  Fechar isso é trocar o filtro em memória por `WHERE` no adaptador JDBC.
+- **O seletor casa só pelo nome.** `Account` não tem campo de código, então o casamento considera
+  apenas `name`, com palavra inteira e no mínimo 3 letras (para "de"/"do" não promoverem conta).
+  Sem casamento a lista é completada em ordem determinística em vez de esvaziar.
 - **O fake não tem idioma.** Palavras-chave são casadas por igualdade exata após normalizar
   caixa e acento; não há stemming, plural nem sinônimo. "Mercados" não casa "Mercado".
 
@@ -492,14 +498,18 @@ Somente o que está pendente, na ordem do plano:
 
 A etapa do ledger está fechada. O que resta, fora deste escopo:
 
-1. **Filtro de contas candidatas antes do provedor.** O adaptador HTTP está pronto, mas recebe
-   a tabela inteira: pré-selecionar candidatas é o que evita um prompt do tamanho do banco e o
-   gasto por token proporcional a ele.
-2. **Paginação em `GET /accounts`** e um `GET /transactions` para o histórico — hoje a única
+1. **Rate limit, limite de gasto e autenticação antes de ligar o modelo real.** O prompt já está
+   cortado em 30 contas, mas o endpoint de sugestão não tem autenticação nem limite: chamá-lo em
+   laço custa token a cada requisição.
+2. **Filtro de candidatas no banco.** O corte hoje é em memória sobre `findAll()`; mover para
+   `WHERE` no adaptador JDBC é o que para de trazer a tabela inteira a cada sugestão.
+3. **Calibrar o limiar de `0.5`** com um conjunto de descrições e conta esperada, e exercitar o
+   adaptador HTTP contra um provedor real, ao menos uma vez, atrás de flag.
+4. **Paginação em `GET /accounts`** e um `GET /transactions` para o histórico — hoje a única
    leitura de transação é pela chave de idempotência.
-3. **Autenticação e escopo por cliente** — hoje qualquer um que alcance a porta escreve no razão.
-4. **Correções de integridade** (PRs separados): imutabilidade no banco, validação de moeda no
+5. **Autenticação e escopo por cliente** — hoje qualquer um que alcance a porta escreve no razão.
+6. **Correções de integridade** (PRs separados): imutabilidade no banco, validação de moeda no
    schema, bordas de `long`/`null` no domínio, escopo da chave de idempotência.
-5. **`Entry.id` repetido dentro da transação** não é rejeitado — dívida conhecida, registrada em
+7. **`Entry.id` repetido dentro da transação** não é rejeitado — dívida conhecida, registrada em
    [`docs/STATUS.md`](docs/STATUS.md).
-6. **Documentar a proteção de branch** no GitHub (o `README` não cobre regras de merge).
+8. **Documentar a proteção de branch** no GitHub (o `README` não cobre regras de merge).

@@ -1,8 +1,13 @@
 package com.github.devnic0las.ledgerlens.account.infra;
 
+import com.github.devnic0las.ledgerlens.account.application.CandidateAccountSelector;
+import com.github.devnic0las.ledgerlens.account.domain.Account;
 import com.github.devnic0las.ledgerlens.account.domain.AccountSuggester;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -44,6 +49,19 @@ class SuggesterConfigurationTest {
     });
   }
 
+  /** O limite do seletor vem da propriedade, com default 30 quando ela falta. */
+  @Test
+  void selectorLimitComesFromTheProperty() {
+    runner.run(context -> {
+      var selector = context.getBean(CandidateAccountSelector.class);
+      assertThat(selector.select("x", manyAccounts(40))).hasSize(30);
+    });
+    runner.withPropertyValues("ledgerlens.suggester.max-candidates=5").run(context -> {
+      var selector = context.getBean(CandidateAccountSelector.class);
+      assertThat(selector.select("x", manyAccounts(40))).hasSize(5);
+    });
+  }
+
   /** Uma porta, um adaptador: dois candidatos quebrariam o boot com NoUniqueBeanDefinition. */
   @Test
   void exactlyOneAdapterIsRegisteredInEitherCase() {
@@ -51,5 +69,12 @@ class SuggesterConfigurationTest {
             assertThat(context.getBeansOfType(AccountSuggester.class)).hasSize(1));
     runner.withPropertyValues("ledgerlens.suggester.api-key=test-key").run(context ->
             assertThat(context.getBeansOfType(AccountSuggester.class)).hasSize(1));
+  }
+
+  private static List<Account> manyAccounts(int count) {
+    return java.util.stream.IntStream.rangeClosed(1, count)
+            .mapToObj(i -> new Account(new UUID(i, 0L), "Conta " + String.format("%02d", i),
+                    "BRL", com.github.devnic0las.ledgerlens.account.domain.AccountType.EXPENSE))
+            .toList();
   }
 }

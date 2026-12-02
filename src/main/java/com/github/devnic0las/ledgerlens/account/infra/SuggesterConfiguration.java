@@ -1,5 +1,6 @@
 package com.github.devnic0las.ledgerlens.account.infra;
 
+import com.github.devnic0las.ledgerlens.account.application.CandidateAccountSelector;
 import com.github.devnic0las.ledgerlens.account.domain.AccountSuggester;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -28,6 +29,18 @@ import java.time.Duration;
  */
 @Configuration
 class SuggesterConfiguration {
+
+  /**
+   * Quantas contas no máximo vão para o provedor. Default 30: o suficiente para o modelo ter
+   * escolha, e longe do tamanho de uma tabela real. O limite existe porque o custo é por token;
+   * um valor baixo demais transforma a sugestão em sorteio, um valor alto demais traz o
+   * problema de volta.
+   */
+  @Bean
+  CandidateAccountSelector candidateAccountSelector(
+          @Value("${ledgerlens.suggester.max-candidates:30}") int maxCandidates) {
+    return new CandidateAccountSelector(maxCandidates);
+  }
 
   /**
    * O timeout é configurado em <b>milissegundos</b>, e não como {@code Duration}. {@code @Value}
