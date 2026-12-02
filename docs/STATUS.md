@@ -1066,3 +1066,81 @@ real, continuam abertos, nesta ordem: rate limit e limite de gasto (não há), a
 endpoint (não há), calibração do limiar `0.5` (nunca medida), e teste contra provedor real
 (nenhum). A `LEDGERLENS_SUGGESTER_API_KEY` não foi definida nem exigida nesta etapa; sem ela, o
 fake continua respondendo.
+
+---
+
+# Inspeção de 2026-12-02 (2) — teste de mutação do módulo de IA (branch `chore/pitest`)
+
+Primeira medição de qualidade da suíte do módulo de IA com PIT. Nenhuma linha de produção
+alterada. Base: `origin/main` em `7ee7374`. Nada acima foi reescrito.
+
+## Configuração
+
+`pitest-maven` **1.30.2** e `pitest-junit5-plugin` **1.2.3**, versões conferidas no Maven Central
+(`maven-metadata.xml`) na data desta inspeção, não de memória. Nenhuma outra dependência entrou.
+
+Alvo restrito a três classes: `CandidateAccountSelector`, `AccountSuggestionService` e
+`HttpAccountSuggester`. `targetTests` restrito aos três testes correspondentes. O projeto todo
+ficou de fora de propósito: o objetivo é medir o módulo de IA, e mutar o ledger levaria minutos
+por mutante sem responder a pergunta.
+
+## Resultado
+
+| Momento | Geradas | Mortas | Sobreviveram | Sem cobertura | Test strength |
+|---|---|---|---|---|---|
+| Antes dos testes novos | 55 | 47 (85%) | 5 | 3 | 90% |
+| Depois | 55 | 52 (95%) | 2 | 1 | 94% |
+
+Cobertura de linha das classes mutadas: 124/134 (93%).
+
+Restantes, os três que foram deliberadamente deixados de fora:
+
+| Local | Mutador | Classificação |
+|---|---|---|
+| `CandidateAccountSelector:48` | `ConditionalsBoundaryMutator` (`< 1` virou `<= 1`) | Contrato: limite 1 é válido e não tem teste. Vale um teste barato no futuro |
+| `CandidateAccountSelector:87` | `BooleanTrueReturnValsMutator` em `matches` | Equivalente: `matches` só roda com conjunto de palavras não vazio |
+| `HttpAccountSuggester:123` | `Thread.interrupt()` removido | Ramo de `InterruptedException`, sem cobertura; exercitar exige flakiness artificial |
+
+## Testes escritos, e a limitação do "vermelho primeiro"
+
+Estes testes nasceram **verdes**, porque o código de produção já estava correto: são testes de
+cobertura de mutante, não de comportamento novo. O vermelho aqui é o mutante sobrevivendo no PIT.
+Para não confiar só no PIT, cada mutação foi aplicada temporariamente em produção, o teste rodado
+e o arquivo restaurado; as cinco falharam como esperado antes da restauração.
+
+| Mutante | Teste que mata |
+|---|---|
+| `>=` virou `>` no mínimo de letras | `CandidateAccountSelectorTest.aWordWithExactlyTheMinimumLengthStillMatches` |
+| `statusCode() > 300` (fronteira errada) | `HttpAccountSuggesterTest.redirectStatusBecomesProviderException` |
+| `length() + 1` em `stripTrailingSlash` | `trailingSlashInBaseUrlIsRemoved` (estourava `StringIndexOutOfBoundsException`) |
+| retorno `null` em confiança baixa | `lowConfidenceKeepsTheValueAndDropsTheAccountId` |
+| retorno `null` em lista vazia | `emptyAccountListSkipsTheProviderEntirely` |
+| retorno `null` em candidatas vazias | `noEarlyExitReturnsNull` |
+| retorno `null` no repasse de "não sei" | `providerSayingNoAnswerIsPassedThroughUnchanged` |
+
+O último sobrevivente do serviço (linha 86, repasse) só apareceu na segunda rodada do PIT: a
+primeira passou a matar a linha 80 e ele continuou vivo, o que forçou um teste a mais, não previsto
+no pedido original.
+
+## Limitação conhecida da suíte
+
+**`AccountSuggestionServiceTest` mocka o `CandidateAccountSelector`.** As asserções verificam o
+que o serviço faz com a lista que o seletor devolve, não a seleção real. Consequência prática: o
+PIT mede o serviço e o seletor em separado, e nenhum teste de unidade exercita os dois juntos. A
+integração entre eles é coberta de forma frouxa por
+`AccountSuggestionEndToEndTest.suggestsTheMatchingAccountEvenWhenThereAreMoreAccountsThanTheLimit`,
+que passa mesmo sem o corte. Trocar o mock por um seletor real, ou adicionar um teste de serviço
+com seletor real, fecharia essa lacuna.
+
+## Resultado do build
+
+```
+$ ./mvnw test
+Tests run: 206, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS
+```
+
+```
+$ ./mvnw test-compile org.pitest:pitest-maven:mutationCoverage
+>> Generated 55 mutations Killed 52 (95%)
+```

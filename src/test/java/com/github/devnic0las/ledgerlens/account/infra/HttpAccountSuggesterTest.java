@@ -137,6 +137,21 @@ class HttpAccountSuggesterTest {
             () -> suggester().suggest("Compra no mercado", accounts()));
   }
 
+  /**
+   * A faixa de sucesso é {@code 200..299}. Um {@code 300} exato não é sucesso: é redirecionamento,
+   * e o corpo de um 3xx não é a resposta do modelo. Com a fronteira errada ({@code status > 300}),
+   * o adaptador tentaria fazer parse dele e devolveria uma sugestão vazia em vez de 502.
+   */
+  @Test
+  void redirectStatusBecomesProviderException() {
+    status = 300;
+    respondWith("{\"choices\":[{\"message\":{\"content\":\"{\\\"accountId\\\":null,"
+            + "\\\"confidence\\\":0.0}\"}}]}");
+
+    assertThrows(SuggestionProviderException.class,
+            () -> suggester().suggest("Compra no mercado", accounts()));
+  }
+
   @Test
   void malformedJsonPayloadBecomesProviderException() {
     respondWith("{\"choices\":[{\"message\":{\"content\":\"not json at all\"}}]}");
@@ -211,6 +226,27 @@ class HttpAccountSuggesterTest {
 
     assertThrows(SuggestionProviderException.class,
             () -> suggester().suggest("Compra no mercado", accounts()));
+  }
+
+  /**
+   * Base URL com barra final é o que qualquer pessoa cola de um painel de provedor. Sem remover a
+   * barra, o endpoint vira {@code //v1/chat/completions} e o servidor responde 404, ou passa por
+   * um caminho diferente. O {@code stripTrailingSlash} corta exatamente um caractere; com +1 no
+   * lugar de -1, o último caractere da URL original sobreviveria e o caminho ficaria errado.
+   */
+  @Test
+  void trailingSlashInBaseUrlIsRemoved() {
+    respondWith("{\"choices\":[{\"message\":{\"content\":\"{\\\"accountId\\\":null,"
+            + "\\\"confidence\\\":0.0}\"}}]}");
+    var withSlash = new HttpAccountSuggester(
+            "http://127.0.0.1:" + server.getAddress().getPort() + "/",
+            "test-key", "gpt-test-model", Duration.ofMillis(1_000));
+
+    var suggestion = withSlash.suggest("Compra no mercado", accounts());
+
+    assertEquals(0.0, suggestion.confidence(), "a chamada tem que chegar no endpoint correto");
+    assertTrue(receivedBody.get().contains("Mercado"),
+            "o servidor local recebeu a requisição, então a URL ficou correta");
   }
 
   @Test
