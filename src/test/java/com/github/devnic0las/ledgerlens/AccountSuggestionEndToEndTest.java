@@ -34,6 +34,27 @@ class AccountSuggestionEndToEndTest {
   @Autowired
   JdbcClient jdbc;
 
+  /**
+   * O corte de candidatas vale na borda real: com mais contas que o limite, a que casa com a
+   * descrição ainda é sugerida. Isso prova que o filtro não corta às cegas pela ordem do banco,
+   * que era exatamente o risco ao reduzir o prompt.
+   */
+  @Test
+  void suggestsTheMatchingAccountEvenWhenThereAreMoreAccountsThanTheLimit() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    // 40 contas que não casam, inseridas antes, para que a casada fique no fim da ordem do banco.
+    for (int i = 1; i <= 40; i++) {
+      anAccount("Conta " + String.format("%02d", i), "EXPENSE");
+    }
+    var market = anAccount("Mercado Alimentacao", "EXPENSE");
+
+    var suggestion = suggest("Compra no mercado");
+
+    assertTrue(suggestion.body().contains(market.toString()),
+            "a conta que casa tem que entrar nas candidatas mesmo estando depois do corte: "
+                    + suggestion.body());
+  }
+
   @Test
   void suggestsAnExistingAccountByDescriptionWithoutWritingAnything() throws Exception {
     jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();

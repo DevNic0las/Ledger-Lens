@@ -46,11 +46,14 @@ public class AccountSuggestionService {
   public static final double MIN_CONFIDENCE = 0.5;
 
   private final CandidateAccountReader candidateAccountReader;
+  private final CandidateAccountSelector candidateAccountSelector;
   private final AccountSuggester accountSuggester;
 
   public AccountSuggestionService(CandidateAccountReader candidateAccountReader,
+                                  CandidateAccountSelector candidateAccountSelector,
                                   AccountSuggester accountSuggester) {
     this.candidateAccountReader = candidateAccountReader;
+    this.candidateAccountSelector = candidateAccountSelector;
     this.accountSuggester = accountSuggester;
   }
 
@@ -68,18 +71,27 @@ public class AccountSuggestionService {
       return Suggestion.empty();
     }
 
-    Suggestion suggestion = askProvider(description, accounts);
+    // O corte acontece antes do provedor: o prompt carrega no máximo max-candidates contas,
+    // e é esta lista que a validação abaixo usa. Uma conta que existe mas ficou fora do corte
+    // conta como id inventado, porque o provedor nunca a viu.
+    List<Account> candidates = candidateAccountSelector.select(description, accounts);
+
+    if (candidates.isEmpty()) {
+      return Suggestion.empty();
+    }
+
+    Suggestion suggestion = askProvider(description, candidates);
 
     if (suggestion.accountId() == null) {
       return suggestion;
     }
 
-    // Comparação contra exatamente as contas entregues ao provedor — a mesma lista, já em
+    // Comparação contra exatamente as contas entregues ao provedor — as candidatas, já em
     // memória. Uma conta criada depois da leitura não entra por engano. Vale notar que a
     // leitura e a validação não são mais o mesmo instante (a transação fecha antes da chamada):
     // uma conta apagada nesse intervalo ainda seria sugerida, e o cliente receberia 404 ao
     // usá-la. É o custo aceito para não segurar conexão durante a espera do provedor.
-    if (!knownIds(accounts).contains(suggestion.accountId())) {
+    if (!knownIds(candidates).contains(suggestion.accountId())) {
       return Suggestion.empty();
     }
 
