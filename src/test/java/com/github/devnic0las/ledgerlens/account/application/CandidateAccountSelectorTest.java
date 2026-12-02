@@ -132,6 +132,24 @@ class CandidateAccountSelectorTest {
     assertEquals(low, selected.get(0).id());
   }
 
+  /**
+   * A fronteira do mínimo tem que ser inclusiva: uma palavra de exatamente
+   * {@link CandidateAccountSelector#MIN_WORD_LENGTH} letras ainda é palavra útil. "pão", "luz",
+   * "gás" e "IPTU" têm três letras e casariam se a comparação fosse {@code >} em vez de
+   * {@code >=}. Matou o mutante {@code ConditionalsBoundaryMutator} da linha de
+   * {@code rawWord.length() >= MIN_WORD_LENGTH}.
+   */
+  @Test
+  void aWordWithExactlyTheMinimumLengthStillMatches() {
+    var gas = account("Conta de Gas", 1);
+    var outro = account("Conta de Agua", 2);
+
+    var selected = selector.select("paguei o gas", List.of(gas, outro));
+
+    assertEquals("Conta de Gas", selected.get(0).name(),
+            "palavra de 3 letras tem que casar, senão a fronteira do mínimo está errada");
+  }
+
   @Test
   void emptyInputReturnsEmptyList() {
     assertTrue(selector.select("qualquer coisa", List.of()).isEmpty());

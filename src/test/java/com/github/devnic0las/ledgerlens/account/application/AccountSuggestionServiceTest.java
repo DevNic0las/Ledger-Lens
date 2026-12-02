@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -111,6 +112,7 @@ class AccountSuggestionServiceTest {
 
     var suggestion = service.suggest("Compra no mercadinho");
 
+    assertNotNull(suggestion, "confiança baixa devolve sugestão sem id, nunca null");
     assertNull(suggestion.accountId());
     assertEquals(belowThreshold, suggestion.confidence());
   }
@@ -132,9 +134,42 @@ class AccountSuggestionServiceTest {
 
     var suggestion = service.suggest("Compra no mercado");
 
+    assertNotNull(suggestion, "sem contas devolve sugestão vazia, nunca null");
     assertNull(suggestion.accountId());
     assertEquals(0.0, suggestion.confidence());
     verifyNoInteractions(suggester);
+  }
+
+  /**
+   * Quando o provedor responde "não sei" (id nulo), o serviço repassa a sugestão como veio em
+   * vez de reconstruí-la. Reconstruir zeraria a confiança que o provedor informou, e é justamente
+   * ela que diz ao cliente o quão perto ele chegou. O repasse precisa ser o objeto, nunca null.
+   */
+  @Test
+  void providerSayingNoAnswerIsPassedThroughUnchanged() {
+    when(candidateAccountReader.read()).thenReturn(List.of(market()));
+    when(selector.select(anyString(), anyList())).thenReturn(List.of(market()));
+    when(suggester.suggest(anyString(), anyList())).thenReturn(new Suggestion(null, 0.3));
+
+    var suggestion = service.suggest("Compra sem graça");
+
+    assertNotNull(suggestion, "provedor sem resposta devolve a sugestão, nunca null");
+    assertNull(suggestion.accountId());
+    assertEquals(0.3, suggestion.confidence(), "a confiança informada não pode ser zerada no repasse");
+  }
+
+  /**
+   * O contrato de {@code suggest} é "nunca null": os três caminhos de saída antecipada
+   * (lista vazia, sem candidatas depois do corte, confiança baixa) devolvem uma
+   * {@link Suggestion}, vazia quando for o caso. Um retorno nulo estouraria no controller como
+   * 500 em vez de 200 vazio, que é a resposta prevista.
+   */
+  @Test
+  void noEarlyExitReturnsNull() {
+    when(candidateAccountReader.read()).thenReturn(List.of(market()));
+    when(selector.select(anyString(), anyList())).thenReturn(List.of());
+
+    assertNotNull(service.suggest("Compra no mercado"), "corte vazio devolve sugestão vazia");
   }
 
   /**
