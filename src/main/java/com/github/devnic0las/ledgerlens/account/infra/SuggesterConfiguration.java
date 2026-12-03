@@ -30,6 +30,9 @@ import java.time.Duration;
 @Configuration
 class SuggesterConfiguration {
 
+  /** Provedor padrão quando só a chave é configurada, para o caso OpenAI compatível. */
+  static final String DEFAULT_BASE_URL = "https://api.openai.com";
+
   /**
    * Quantas contas no máximo vão para o provedor. Default 30: o suficiente para o modelo ter
    * escolha, e longe do tamanho de uma tabela real. O limite existe porque o custo é por token;
@@ -51,14 +54,22 @@ class SuggesterConfiguration {
   @Bean
   AccountSuggester accountSuggester(
           @Value("${ledgerlens.suggester.api-key:}") String apiKey,
-          @Value("${ledgerlens.suggester.base-url:https://api.openai.com}") String baseUrl,
+          @Value("${ledgerlens.suggester.base-url:}") String baseUrl,
           @Value("${ledgerlens.suggester.model:gpt-4o-mini}") String model,
-          @Value("${ledgerlens.suggester.timeout-ms:10000}") long timeoutMillis) {
+          @Value("${ledgerlens.suggester.timeout-ms:10000}") long timeoutMillis,
+          @Value("${ledgerlens.suggester.path:}") String path) {
     // isBlank e não isEmpty: chave vazia vinda de um .env mal preenchido é o mesmo que ausente,
     // e um Bearer vazio só produziria um 401 remoto em vez de usar o fake local.
     if (apiKey == null || apiKey.isBlank()) {
       return new KeywordAccountSuggester();
     }
-    return new HttpAccountSuggester(baseUrl, apiKey, model, Duration.ofMillis(timeoutMillis));
+    // base-url e path vazios (propriedade ausente no yaml) caem nos defaults do adaptador:
+    // o yaml declara a chave com default vazio, então uma variável não exportada chega aqui
+    // como "", não como a string do @Value.
+    if (baseUrl == null || baseUrl.isBlank()) {
+      baseUrl = DEFAULT_BASE_URL;
+    }
+    return new HttpAccountSuggester(
+            baseUrl, apiKey, model, Duration.ofMillis(timeoutMillis), path);
   }
 }

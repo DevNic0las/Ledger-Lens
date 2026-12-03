@@ -9,7 +9,7 @@ spring:
     # A senha em texto é aceitável aqui porque este é um banco descartável de
     # desenvolvimento, criado pelo docker run documentado no README. Nenhum ambiente real
     # usa estes valores.
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:55432/ll}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/ll}
     username: ${SPRING_DATASOURCE_USERNAME:postgres}
     password: ${SPRING_DATASOURCE_PASSWORD:pw}
   flyway:
@@ -24,3 +24,22 @@ spring:
       # (timestamp/error/path) e em application/json. O default do Boot é false; a promessa
       # do README só vale com esta linha e é provada em ProblemDetailsEndToEndTest.
       enabled: true
+
+# Suggester. Os dois-pontos no fim de cada placeholder são obrigatórios: sem eles, uma
+# variável ausente faz a resolução de placeholder falhar e a aplicação não sobe, em vez de
+# cair no default do @Value. Com eles, ausente ou vazio vale como "não configurado" e o fake
+# responde.
+ledgerlens:
+  suggester:
+    api-key: ${LEDGERLENS_SUGGESTER_API_KEY:}
+    model: ${LEDGERLENS_SUGGESTER_MODEL:}
+    base-url: ${LEDGERLENS_SUGGESTER_BASE_URL:}
+    # Caminho do endpoint de chat. O default do dialeto OpenAI está no código; a Hive usa
+    # /api/v3/chat/completions.
+    path: ${LEDGERLENS_SUGGESTER_PATH:}
+
+logging:
+  level:
+    org.springframework.web: TRACE
+    org.springframework.security: TRACE
+
