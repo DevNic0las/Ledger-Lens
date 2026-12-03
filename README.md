@@ -14,9 +14,10 @@ calculado a partir de lançamentos imutáveis, qualquer inconsistência vira um 
 na soma, e não um número silenciosamente errado em uma coluna.
 
 > **Estado:** etapas 1 a 5 concluídas — domínio, persistência JDBC, saldo em SQL, idempotência
-> concorrente no banco, **API REST** com criação/leitura de conta e postagem de transação, e o
-> **contrato de sugestão de conta por IA** (porta + fake por palavras-chave, sem modelo real). O
-> detalhe por etapa está na seção 5 e no histórico de [`docs/STATUS.md`](docs/STATUS.md).
+> concorrente no banco, **API REST** com criação/leitura de conta e postagem de transação — e o
+> módulo de IA **funcional com provedor real** (porta, fake por palavras-chave, adaptador *chat
+> completions* e corte de candidatas). O detalhe por etapa está na seção 5 e no histórico de
+> [`docs/STATUS.md`](docs/STATUS.md).
 
 ## 2. Princípios de design
 
@@ -46,13 +47,77 @@ Pré-requisitos reais do que existe hoje:
 - Docker rodando — os testes de integração sobem um Postgres 17 via Testcontainers.
 - Não é preciso ter Maven instalado: use o wrapper (`./mvnw`).
 
+### Do zero
+
+O repositório tem `docker-compose.yml` na raiz, com **só o banco** (Postgres 17, volume
+nomeado). A aplicação roda fora do compose, pelo `./mvnw`, para o código recarregar quente
+enquanto você mexe nele.
+
+```bash
+# 1) banco no ar, esperando aceitar conexão (o healthcheck evita corrida com o Flyway)
+docker compose up -d --wait
+
+# 2) suba a aplicação; o Flyway aplica V1 e V2 no boot
+./mvnw spring-boot:run
+```
+
+O compose publica em `localhost:5432`, que é o default do `application.yaml`. Banco, usuário e
+senha são `ll`, `postgres` e `pw` nos dois — é um banco descartável de desenvolvimento.
+
+Se você já tem um Postgres e não quer o compose, aponte para ele:
+
+```bash
+SPRING_DATASOURCE_URL=jdbc:postgresql://outro-host:5432/db \
+SPRING_DATASOURCE_USERNAME=user \
+SPRING_DATASOURCE_PASSWORD=secret \
+./mvnw spring-boot:run
+```
+
+O passo a passo do ambiente de desenvolvimento — inclusive como aplicar o seed de contas — está
+em [`docs/dev/README.md`](docs/dev/README.md). O seed **não** é migration: vive em `docs/dev/`
+de propósito, para não rodar em produção nem nos testes.
+
+A aplicação sobe em `http://localhost:8080`.
+
+### Variáveis de ambiente
+
+O datasource é o único obrigatório se você sair do default. As do sugeridor são opcionais:
+**sem chave, a aplicação responde pelo fake**, sem nenhuma chamada de rede.
+
+| Variável | Default | Para que serve |
+|---|---|---|
+| `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | `jdbc:postgresql://localhost:5432/ll`, `postgres`, `pw` | banco de desenvolvimento |
+| `LEDGERLENS_SUGGESTER_API_KEY` | vazio | liga o `HttpAccountSuggester`; ausente ou em branco ⇒ fake |
+| `LEDGERLENS_SUGGESTER_BASE_URL` | `https://api.openai.com` | raiz do provedor, **sem path** |
+| `LEDGERLENS_SUGGESTER_MODEL` | `gpt-4o-mini` | nome do modelo no provedor |
+| `LEDGERLENS_SUGGESTER_PATH` | `/v1/chat/completions` | caminho do chat; a Hive usa `/api/v3/chat/completions` |
+| `LEDGERLENS_SUGGESTER_TIMEOUT_MS` | `10000` | tempo máximo da chamada; estourar é `502`, não `500` |
+| `LEDGERLENS_SUGGESTER_MAX_CANDIDATES` | `30` | quantas contas vão no prompt |
+
+Para ligar o provedor real, exporte as variáveis no ambiente de quem roda a aplicação:
+
+```bash
+LEDGERLENS_SUGGESTER_API_KEY="$SUA_CHAVE" \
+LEDGERLENS_SUGGESTER_BASE_URL=https://api-cdn.thehive.ai \
+LEDGERLENS_SUGGESTER_MODEL=deepseek-ai/deepseek-v4.1-flash-1017 \
+LEDGERLENS_SUGGESTER_PATH=/api/v3/chat/completions \
+./mvnw spring-boot:run
+```
+
+> **A chave nunca vai no código nem no git.** Ela só entra por variável de ambiente, não tem
+> default no `application.yaml` e não deve ser colada em arquivo versionado, script de exemplo
+> nem histórico de shell compartilhado.
+
+O adaptador HTTP foi exercitado à mão contra a API da Hive em 03/12/2026; o resultado e o que
+ele **não** prova estão na inspeção de 03/12 em [`docs/STATUS.md`](docs/STATUS.md).
+
 ### Testar (comando executado)
 
 ```bash
 ./mvnw -B verify
 ```
 
-Resultado nesta inspeção: **164 testes, 0 falhas, `BUILD SUCCESS`**.
+Resultado nesta inspeção: **210 testes, 0 falhas, `BUILD SUCCESS`**.
 
 | Classe | Testes | O que prova |
 |--------|-------:|-------------|
@@ -67,12 +132,17 @@ Resultado nesta inspeção: **164 testes, 0 falhas, `BUILD SUCCESS`**.
 | `AccountQueryServiceTest` | 4 | `findById`/`findAll` contra Postgres; ausência vira 404, lista vazia não |
 | `SuggestionTest` | 5 | `confidence` em `[0,1]`: aceita as bordas, recusa fora, recusa `NaN` |
 | `KeywordAccountSuggesterTest` | 8 | Casamento por palavra, sem caixa/acento, e desempate determinístico (nome, depois id) independente da ordem de entrada |
-| `AccountSuggestionServiceTest` | 7 | Id alucinado vira vazio com `0.0`, limiar de `0.5`, lista vazia não chama o provedor, falha do provedor vira `502`, nada é gravado |
+| `CandidateAccountSelectorTest` | 10 | Corte em 30 contas, casadas primeiro, ordem determinística, palavra curta não promove |
+| `AccountSuggestionServiceTest` | 10 | Id alucinado vira vazio com `0.0`, limiar de `0.5`, lista vazia não chama o provedor, falha do provedor vira `502`, nada é gravado. **Mocka o seletor** — ver limitação na seção 6 |
+| `HttpAccountSuggesterTest` | 19 | Protocolo *chat completions* contra um `HttpServer` local: `Bearer`, prompt, parse, tipos, `confidence` fora de `[0,1]`, status de erro, timeout, host inalcançável. **Nenhum provedor real** |
+| `SuggesterConfigurationTest` | 6 | Sem chave ⇒ fake; chave em branco ⇒ fake; com chave ⇒ HTTP; path e limite vêm da propriedade |
 | `AccountSuggestionControllerTest` | 10 | `POST /transactions/suggest-account`: 200 com sugestão, 200 vazio, 400 (branco, ausente, 201 caracteres, JSON torto), 502 sem vazar interno |
-| `AccountSuggestionEndToEndTest` | 5 | Servidor + Postgres reais; conta sugerida existe no banco e a contagem das 3 tabelas não muda |
+| `AccountSuggestionEndToEndTest` | 6 | Servidor + Postgres reais; conta sugerida existe no banco, o corte de candidatas vale na borda e a contagem das 3 tabelas não muda |
 | `TransactionControllerTest` | 9 | Tradução de exceção para 201/200/409/422/400 |
 | `AccountControllerTest` | 13 | `POST /accounts` (201/409/400), `GET /accounts` (200), `GET /accounts/{id}` (200/404/400), `GET /accounts/{id}/balance` (200/404/400) |
 | `ApiEndToEndTest` | 8 | Servidor + Postgres reais: criação e leitura de conta seguindo o `Location`, `500` sem detalhe interno, idempotência, 409, 422, 400, 404 |
+| `ProblemDetailsEndToEndTest` | 5 | 405/415/406/rota inexistente em `problem+json`; `500` no formato legado e sem vazar interno |
+| `SuggestionHoldsNoTransactionTest` | 2 | Leitura das candidatas dentro da transação; chamada ao provedor fora dela |
 | `CreateAccountCommandTest` | 4 | Id gerado no servidor, campos obrigatórios, formato delegado ao domínio |
 | `IdempotencyContentTest` | 7 | Identidade da idempotência (descrição + multiconjunto de lançamentos) |
 | `AccountTest` | 7 | Invariantes de `Account` |
@@ -80,32 +150,7 @@ Resultado nesta inspeção: **164 testes, 0 falhas, `BUILD SUCCESS`**.
 | `TransactionTest` | 6 | Invariantes de `Transaction`/`Entry` |
 | `LedgerlensApplicationTests` | 1 | Contexto sobe com o schema migrado |
 
-### Rodar a aplicação
-
-`src/main/resources/application.yaml` aponta para um Postgres 17 local em `localhost:55432`
-(banco `ll`, usuário `postgres`, senha `pw`) e todo valor é sobrescrevível por variável de
-ambiente, então `java -jar` sobe sozinho depois que o banco existe. O Flyway aplica `V1` e
-`V2` no boot.
-
-```bash
-# 1) suba um Postgres 17 na porta que o application.yaml assume
-docker run -d --rm --name ll-pg -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=ll -p 55432:5432 postgres:17
-
-# 2) empacote e suba — sem variáveis de ambiente
-./mvnw -B -DskipTests package
-java -jar target/ledgerlens-0.0.1-SNAPSHOT.jar
-```
-
-Para apontar para outro banco, use as variáveis usuais:
-
-```bash
-SPRING_DATASOURCE_URL=jdbc:postgresql://outro-host:5432/db \
-SPRING_DATASOURCE_USERNAME=user \
-SPRING_DATASOURCE_PASSWORD=secret \
-java -jar target/ledgerlens-0.0.1-SNAPSHOT.jar
-```
-
-A aplicação sobe em `http://localhost:8080`. Endpoints da etapa 4:
+Endpoints da etapa 4:
 
 | Endpoint | Respostas |
 |----------|-----------|
@@ -257,9 +302,51 @@ deixa de ser o primeiro conflito.
 `POST /transactions/suggest-account` responde qual conta existente provavelmente corresponde a
 uma descrição. **É consulta: nunca grava nada.**
 
-```json
-{"description": "Compra no mercado"}
+Para o exemplo abaixo existir, crie antes a conta que deve ser sugerida (`POST /accounts`) e
+guarde o `id` devolvido:
+
+```bash
+B=http://localhost:8080
+
+curl -s -i -X POST $B/accounts -H 'Content-Type: application/json' \
+  -d '{"name":"Mercado","currency":"BRL","type":"EXPENSE"}'
 ```
+
+```http
+HTTP/1.1 201 Created
+Location: /accounts/6f1c2a9e-3b4d-4e8f-9a1c-2d3e4f5a6b7c
+Content-Type: application/json
+
+{"id":"6f1c2a9e-3b4d-4e8f-9a1c-2d3e4f5a6b7c","name":"Mercado","currency":"BRL","type":"EXPENSE"}
+```
+
+Com a conta no banco, a sugestão é uma chamada só:
+
+```bash
+# com sugestão: accountId presente e confidence acima do limiar
+curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+  -H 'Content-Type: application/json' -d '{"description":"Compra no mercado"}'
+```
+
+```json
+{"accountId":"6f1c2a9e-3b4d-4e8f-9a1c-2d3e4f5a6b7c","confidence":0.97}
+```
+
+Quando o provedor não reconhece a descrição — ou reconhece com confiança abaixo de `0.5` —,
+o `accountId` é **omitido** e só `confidence` volta. O status continua `200`:
+
+```bash
+# sem sugestão: só confidence, sem accountId
+curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+  -H 'Content-Type: application/json' -d '{"description":"pagamento ref 8841 loja do centro"}'
+```
+
+```json
+{"confidence":0.3}
+```
+
+O `0.3` importa: ele diz "reconheci de longe", diferente de `0.0`, que diz "não reconheci
+nada". O `accountId` só aparece quando a confiança passa do limiar.
 
 | Status | Quando | Corpo |
 |--------|--------|-------|
@@ -284,18 +371,30 @@ Dois adaptadores implementam a mesma porta `AccountSuggester`, e a escolha é um
 | com `LEDGERLENS_SUGGESTER_API_KEY` | `HttpAccountSuggester` — modelo remoto | sim |
 
 ```bash
+# OpenAI
 LEDGERLENS_SUGGESTER_API_KEY=sk-... \
 LEDGERLENS_SUGGESTER_MODEL=gpt-4o-mini \
 LEDGERLENS_SUGGESTER_BASE_URL=https://api.openai.com \
 ./mvnw spring-boot:run
+
+# Hive, que serve chat em /api/v3/chat/completions
+LEDGERLENS_SUGGESTER_API_KEY=... \
+LEDGERLENS_SUGGESTER_MODEL=deepseek-ai/deepseek-v4.1-flash-1017 \
+LEDGERLENS_SUGGESTER_BASE_URL=https://api-cdn.thehive.ai \
+LEDGERLENS_SUGGESTER_PATH=/api/v3/chat/completions \
+./mvnw spring-boot:run
 ```
+
+A base URL é só a raiz. Se ela já incluir um path, o caminho final sai duplicado e o provedor
+responde 404, que vira `502`.
 
 | Propriedade (env) | Default | Para que serve |
 |---|---|---|
 | `ledgerlens.suggester.api-key` (`LEDGERLENS_SUGGESTER_API_KEY`) | vazio | ausente ou em branco ⇒ fake. **Sem default no YAML**: chave versionada é chave vazada |
-| `ledgerlens.suggester.base-url` (`LEDGERLENS_SUGGESTER_BASE_URL`) | `https://api.openai.com` | provedor compatível com *chat completions*; trocar de fornecedor é trocar a URL |
+| `ledgerlens.suggester.base-url` (`LEDGERLENS_SUGGESTER_BASE_URL`) | `https://api.openai.com` | raiz do provedor, **sem path**. O path vem da propriedade abaixo |
 | `ledgerlens.suggester.model` (`LEDGERLENS_SUGGESTER_MODEL`) | `gpt-4o-mini` | nome do modelo no provedor |
 | `ledgerlens.suggester.timeout-ms` (`LEDGERLENS_SUGGESTER_TIMEOUT_MS`) | `10000` | tempo máximo da chamada; estourar é `502`, não `500` |
+| `ledgerlens.suggester.path` (`LEDGERLENS_SUGGESTER_PATH`) | `/v1/chat/completions` | caminho do endpoint de chat. A Hive usa `/api/v3/chat/completions` |
 | `ledgerlens.suggester.max-candidates` (`LEDGERLENS_SUGGESTER_MAX_CANDIDATES`) | `30` | quantas contas vão no prompt; o corte põe as que casam com a descrição primeiro |
 
 O adaptador HTTP não muda o contrato: mesma `Suggestion`, mesma validação de id na aplicação,
@@ -367,14 +466,15 @@ domínio — aceitável hoje, mas a resolver se um dos dois crescer.
 | 2 | Saldo calculado em SQL | **CONCLUÍDA** — uma query, sem coluna de saldo, paridade com o domínio nos 5 tipos |
 | 3 | Idempotência e atomicidade no banco | **CONCLUÍDA** — `ON CONFLICT DO NOTHING`, concorrência testada, retry em transação do chamador |
 | 4 | API REST | **CONCLUÍDA** — `POST /accounts`, `GET /accounts`, `GET /accounts/{id}`, `GET /accounts/{id}/balance`, `POST /transactions`; erros em RFC 9457 |
-| 5 | Fechamento (e2e + README) | **CONCLUÍDA** — suíte com 129 testes e fluxo `curl` de 18 passos contra servidor e Postgres reais |
+| 5 | Fechamento (e2e + README) | **CONCLUÍDA** — suíte com 129 testes na época e fluxo `curl` de 18 passos contra servidor e Postgres reais |
 | 6 | IA: contrato de sugestão de conta | **CONCLUÍDA (contrato)** — porta `AccountSuggester`, `Suggestion`, `POST /transactions/suggest-account`, validado contra id alucinado |
-| 7 | IA: adaptador de modelo real | **CONCLUÍDA (adaptador)** — `HttpAccountSuggester` (chat completions), ativado por `LEDGERLENS_SUGGESTER_API_KEY`; **fake continua o padrão** sem chave. Nenhum modelo é exercitado na suíte: os testes falam com um `HttpServer` local |
+| 7 | IA: adaptador de modelo real | **FUNCIONAL com provedor real** — `HttpAccountSuggester` (chat completions), ativado por `LEDGERLENS_SUGGESTER_API_KEY`. Exercitado à mão contra a Hive em 03/12/2026 (9 contas, 9 descrições); a suíte continua sem rede e sem chave, falando com um `HttpServer` local |
 | 8 | IA: corte de candidatas | **CONCLUÍDA (corte)** — `CandidateAccountSelector` limita o prompt a 30 contas por padrão, priorizando as que casam com a descrição. O corte é em memória: a leitura ainda traz a tabela inteira |
 
 O que funciona hoje, pela API e contra o Postgres: criar e ler contas, postar transação com
-idempotência, consultar saldo derivado e sugerir conta por descrição. Não há autenticação,
-paginação, estorno nem imutabilidade imposta pelo banco — ver limitações.
+idempotência, consultar saldo derivado e sugerir conta por descrição — com o fake ou com um
+provedor real, se houver chave. Não há autenticação, paginação, estorno nem imutabilidade
+imposta pelo banco — ver limitações.
 
 ## 6. Decisões e limitações
 
@@ -425,10 +525,11 @@ Decisões registradas que afetam o comportamento:
   método auto-invocado é ignorado pelo proxy do Spring, e a transação simplesmente não
   existiria. O custo aceito é que uma conta apagada entre a leitura e a validação ainda é
   sugerida, e o cliente recebe `404` ao usá-la.
-- **A sugestão de conta é contrato, não modelo.** `AccountSuggester` é uma porta do domínio e a
-  única implementação é `KeywordAccountSuggester`, um fake determinístico por palavras-chave,
-  sem rede. Ele existe para testes e para o demo público continuar funcionando sem chave de API.
-  Trocar por um modelo real é substituir o adaptador: nem a porta nem o serviço mudam.
+- **A sugestão de conta é contrato, não modelo.** `AccountSuggester` é uma porta do domínio com
+  duas implementações que não se conhecem: `KeywordAccountSuggester`, o fake determinístico por
+  palavras-chave e sem rede, e `HttpAccountSuggester`, o adaptador de provedor real. O fake
+  existe para testes e para o demo público continuar funcionando sem chave de API. Qual dos dois
+  responde é decidido em `SuggesterConfiguration`; a porta e o serviço não mudam.
 - **A aplicação valida o `accountId` que o provedor devolve.** Modelos inventam ids. Um id fora
   da lista de contas entregues ao provedor vira sugestão vazia com `confidence = 0.0` — **não**
   com o valor original, que daria a um id falso a mesma credibilidade de um verdadeiro. A mesma
@@ -471,11 +572,17 @@ Limitações conhecidas:
 - **Leitura header + entries em dois statements.** `findById`/`findByIdempotencyKey` leem o
   cabeçalho e depois os lançamentos sem transação de leitura; uma escrita concorrente entre os
   dois pode produzir leitura inconsistente.
-- **O modelo real existe, mas não é o padrão nem é exercitado pela suíte.** `HttpAccountSuggester`
-  só é criado com `LEDGERLENS_SUGGESTER_API_KEY`; sem chave vale o fake por palavras-chave. Os
-  testes do adaptador usam um `HttpServer` local e JSON fixo: provam o protocolo, a tradução de
-  falha e o parse, **não** a qualidade da sugestão de um modelo real. Nenhum teste chama
+- **O modelo real funciona, mas continua opcional e fora da suíte.** `HttpAccountSuggester` só é
+  criado com `LEDGERLENS_SUGGESTER_API_KEY`; sem chave vale o fake por palavras-chave. Foi
+  exercitado à mão contra a API da Hive em 03/12/2026 (9 contas, 9 descrições), e os testes do
+  adaptador usam um `HttpServer` local e JSON fixo: provam o protocolo, a tradução de falha e o
+  parse, **não** a qualidade da sugestão nem o dialeto de cada provedor. Nenhum teste chama
   provedor externo — a suíte continua sem rede e sem chave.
+- **A validação manual de 03/12/2026 não prova qualidade.** Foram 9 contas e 9 descrições, quase
+  todas contendo o nome da própria conta ("supermercado" → `Mercado`, "padaria do Zé" →
+  `Padaria`), então o caso fácil foi o que se testou; o corte de 30 candidatas nunca entrou em
+  ação, porque 9 < 30; e a `confidence` é a que o modelo declarou, sem calibração contra acerto
+  real. Repetir com plano de contas maior e descrições de extrato de verdade continua aberto.
 - **A confiança de um modelo não é calibrada.** O fake devolve a fração de palavras do nome da
   conta presentes na descrição; um modelo devolve o que ele mesmo estimar. Nada garante que
   `0.9` signifique 90% de acerto, e o limiar `0.5` continua sendo um número escolhido, não
@@ -498,18 +605,22 @@ Somente o que está pendente, na ordem do plano:
 
 A etapa do ledger está fechada. O que resta, fora deste escopo:
 
-1. **Rate limit, limite de gasto e autenticação antes de ligar o modelo real.** O prompt já está
-   cortado em 30 contas, mas o endpoint de sugestão não tem autenticação nem limite: chamá-lo em
-   laço custa token a cada requisição.
+1. **Rate limit, limite de gasto e autenticação antes de expor o endpoint.** O modelo real está
+   ligado e o prompt já está cortado em 30 contas, mas o endpoint de sugestão não tem autenticação
+   nem limite: chamá-lo em laço custa token a cada requisição. Isso só vira bloqueante se o
+   endpoint for exposto além do seu ambiente.
 2. **Filtro de candidatas no banco.** O corte hoje é em memória sobre `findAll()`; mover para
    `WHERE` no adaptador JDBC é o que para de trazer a tabela inteira a cada sugestão.
-3. **Calibrar o limiar de `0.5`** com um conjunto de descrições e conta esperada, e exercitar o
-   adaptador HTTP contra um provedor real, ao menos uma vez, atrás de flag.
-4. **Paginação em `GET /accounts`** e um `GET /transactions` para o histórico — hoje a única
+3. **Repetir a validação do provedor real com mais rigor** — plano de contas maior (para o corte
+   de 30 entrar em ação) e descrições de extrato real (sem o nome da conta embutido), idealmente
+   atrás de flag na suíte. A validação de 03/12/2026 é um smoke test, não uma medição.
+4. **Calibrar o limiar de `0.5`** com um conjunto de descrições e conta esperada. O limiar foi
+   mantido em `0.5` por decisão de 03/12/2026, mas continua escolhido, não medido.
+5. **Paginação em `GET /accounts`** e um `GET /transactions` para o histórico — hoje a única
    leitura de transação é pela chave de idempotência.
-5. **Autenticação e escopo por cliente** — hoje qualquer um que alcance a porta escreve no razão.
-6. **Correções de integridade** (PRs separados): imutabilidade no banco, validação de moeda no
+6. **Autenticação e escopo por cliente** — hoje qualquer um que alcance a porta escreve no razão.
+7. **Correções de integridade** (PRs separados): imutabilidade no banco, validação de moeda no
    schema, bordas de `long`/`null` no domínio, escopo da chave de idempotência.
-7. **`Entry.id` repetido dentro da transação** não é rejeitado — dívida conhecida, registrada em
+8. **`Entry.id` repetido dentro da transação** não é rejeitado — dívida conhecida, registrada em
    [`docs/STATUS.md`](docs/STATUS.md).
-8. **Documentar a proteção de branch** no GitHub (o `README` não cobre regras de merge).
+9. **Documentar a proteção de branch** no GitHub (o `README` não cobre regras de merge).
