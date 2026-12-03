@@ -31,6 +31,26 @@ public interface LedgerRepository {
   Optional<Transaction> findByIdempotencyKey(String idempotencyKey);
 
   /**
+   * Uma página do extrato, das mais recentes para as mais antigas.
+   *
+   * <p><b>Ordenação:</b> {@code occurred_at DESC, id DESC}. O id é o desempate estável para
+   * transações que compartilham o mesmo instante.
+   *
+   * <p><b>Contrato de {@code limit}:</b> o adaptador devolve no máximo {@code limit}
+   * transações. {@code limit} deve ser positivo; valor fora disso é erro de programação do
+   * chamador, não um pedido do cliente HTTP — a borda é quem valida e limita.
+   *
+   * <p><b>{@code nextCursor}:</b> aponta para a transação seguinte à última devolvida, ou é
+   * {@code null} quando a página é a última. Devolver {@code null} é a única forma de dizer
+   * "acabou": não há contagem total, de propósito — contar a tabela inteira anularia o ganho
+   * de paginar.
+   *
+   * @param cursor posição inicial; use {@link ListingCursor#first()} para começar do topo
+   * @param limit máximo de transações na página
+   */
+  TransactionPage list(ListingCursor cursor, int limit);
+
+  /**
    * Saldo derivado dos lançamentos da conta, em centavos inteiros, respeitando o lado
    * normal do tipo de conta: {@code ASSET}/{@code EXPENSE} somam débito,
    * {@code LIABILITY}/{@code EQUITY}/{@code REVENUE} somam crédito.

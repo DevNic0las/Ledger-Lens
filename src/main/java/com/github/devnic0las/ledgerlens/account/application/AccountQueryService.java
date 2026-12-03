@@ -1,6 +1,7 @@
 package com.github.devnic0las.ledgerlens.account.application;
 
 import com.github.devnic0las.ledgerlens.account.domain.Account;
+import com.github.devnic0las.ledgerlens.account.domain.AccountPage;
 import com.github.devnic0las.ledgerlens.account.domain.AccountRepository;
 import com.github.devnic0las.ledgerlens.account.domain.exception.AccountNotFoundException;
 import org.springframework.stereotype.Service;
@@ -37,5 +38,16 @@ public class AccountQueryService {
   @Transactional(readOnly = true)
   public List<Account> findAll() {
     return accountRepository.findAll();
+  }
+
+  /**
+   * Página de contas, em ordem de {@code name, currency}, com o total da tabela.
+   *
+   * <p>O total existe porque contar contas é barato; no extrato ele não existe pelo motivo
+   * oposto. A assimetria é decisão, não esquecimento.
+   */
+  @Transactional(readOnly = true)
+  public AccountPage findPage(int offset, int limit) {
+    return accountRepository.findPage(offset, limit);
   }
 }

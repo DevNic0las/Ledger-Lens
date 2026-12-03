@@ -5,8 +5,10 @@ import com.github.devnic0las.ledgerlens.ledger.domain.Direction;
 import com.github.devnic0las.ledgerlens.ledger.domain.Entry;
 import com.github.devnic0las.ledgerlens.ledger.domain.IdempotencyContent;
 import com.github.devnic0las.ledgerlens.ledger.domain.LedgerRepository;
+import com.github.devnic0las.ledgerlens.ledger.domain.ListingCursor;
 import com.github.devnic0las.ledgerlens.ledger.domain.PostResult;
 import com.github.devnic0las.ledgerlens.ledger.domain.Transaction;
+import com.github.devnic0las.ledgerlens.ledger.domain.TransactionPage;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.IdempotencyConflictException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -93,6 +95,107 @@ public class JdbcLedgerRepository implements LedgerRepository {
   @Override
   public Optional<Transaction> findByIdempotencyKey(String idempotencyKey) {
     return findOne("SELECT * FROM transaction WHERE idempotency_key = :key", "key", idempotencyKey);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p><b>Duas queries, sempre.</b> Uma para os cabeçalhos da página e uma {@code IN} para
+   * todos os lançamentos dela. O caminho óbvio — reaproveitar {@link #findById} por linha —
+   * faria 1 + N idas ao banco: com a página padrão de 25, seriam 26. A segunda query é
+   * agrupada em memória, do mesmo jeito que {@code JdbcAccountRepository.findAllByIds} faz.
+   *
+   * <p><b>Keyset em vez de {@code OFFSET}.</b> O predicado é {@code (occurred_at, id) < (:c, :id)}
+   * — comparação de linha do Postgres, que o índice {@code transaction_occurred_at_id_idx}
+   * atende em ordem. {@code OFFSET} deslocaria a janela a cada inserção.
+   *
+   * <p><b>O {@code limit + 1} é intencional.</b> Buscar uma linha a mais é como se descobre se
+   * existe próxima página sem um {@code COUNT} da tabela inteira. A linha extra não é
+   * devolvida; ela só vira o {@code nextCursor}.
+   */
+  @Override
+  public TransactionPage list(ListingCursor cursor, int limit) {
+    if (limit <= 0) {
+      throw new IllegalArgumentException("limit must be positive, got " + limit);
+    }
+
+    var headers = listHeaders(cursor, limit + 1);
+
+    boolean hasMore = headers.size() > limit;
+    var pageHeaders = hasMore ? headers.subList(0, limit) : headers;
+
+    var entriesByTransaction = entriesOf(pageHeaders.stream().map(TransactionHeader::id).toList());
+
+    var transactions = pageHeaders.stream()
+            .map(header -> header.toTransaction(
+                    entriesByTransaction.getOrDefault(header.id(), java.util.List.of())))
+            .toList();
+
+    var nextCursor = hasMore
+            ? new ListingCursor(
+                    pageHeaders.getLast().occurredAt(), pageHeaders.getLast().id())
+            : null;
+
+    return new TransactionPage(transactions, nextCursor);
+  }
+
+  private java.util.List<TransactionHeader> listHeaders(ListingCursor cursor, int fetch) {
+    // Duas queries em vez de um SQL dinâmico: a diferença é só o predicado do keyset, e manter
+    // as duas versões explícitas evita montar SQL por concatenação.
+    String sql = cursor.isFirst()
+            ? """
+              SELECT id, occurred_at, description, idempotency_key
+              FROM transaction
+              ORDER BY occurred_at DESC, id DESC
+              LIMIT :fetch
+              """
+            : """
+              SELECT id, occurred_at, description, idempotency_key
+              FROM transaction
+              WHERE (occurred_at, id) < (:occurredAt, :id)
+              ORDER BY occurred_at DESC, id DESC
+              LIMIT :fetch
+              """;
+
+    var spec = jdbc.sql(sql).param("fetch", fetch);
+    if (!cursor.isFirst()) {
+      spec = spec.param("occurredAt", Timestamp.from(cursor.occurredAt()))
+              .param("id", cursor.id());
+    }
+    return spec.query(this::mapTransactionHeader).list();
+  }
+
+  /**
+   * Lançamentos de várias transações em uma query só, agrupados por transação.
+   *
+   * <p>Lista vazia evita o {@code IN ()}, que é inválido em SQL.
+   */
+  private java.util.Map<UUID, java.util.List<Entry>> entriesOf(java.util.List<UUID> transactionIds) {
+    if (transactionIds.isEmpty()) {
+      return java.util.Map.of();
+    }
+    return jdbc.sql("""
+                    SELECT transaction_id, id, account_id, direction, amount_cents
+                    FROM entry
+                    WHERE transaction_id IN (:transactionIds)
+                    ORDER BY id
+                    """)
+            .param("transactionIds", transactionIds)
+            .query((rs, rowNum) -> java.util.Map.entry(
+                    rs.getObject("transaction_id", UUID.class),
+                    new Entry(
+                            rs.getObject("id", UUID.class),
+                            rs.getObject("account_id", UUID.class),
+                            Direction.valueOf(rs.getString("direction")),
+                            rs.getLong("amount_cents"))))
+            .list()
+            .stream()
+            .collect(java.util.stream.Collectors.groupingBy(
+                    java.util.Map.Entry::getKey,
+                    java.util.LinkedHashMap::new,
+                    java.util.stream.Collectors.mapping(
+                            java.util.Map.Entry::getValue,
+                            java.util.stream.Collectors.toList())));
   }
 
   /**

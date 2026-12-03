@@ -3,6 +3,7 @@ package com.github.devnic0las.ledgerlens.ledger.api;
 import com.github.devnic0las.ledgerlens.account.application.AccountSuggestionService;
 import com.github.devnic0las.ledgerlens.account.domain.Suggestion;
 import com.github.devnic0las.ledgerlens.account.domain.exception.SuggestionProviderException;
+import com.github.devnic0las.ledgerlens.ledger.application.ListTransactionsService;
 import com.github.devnic0las.ledgerlens.ledger.application.PostTransactionService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,6 +42,9 @@ class AccountSuggestionControllerTest {
 
   @MockitoBean
   AccountSuggestionService suggestionService;
+
+  @MockitoBean
+  ListTransactionsService listTransactionsService;
 
   @Test
   void returns200WithTheSuggestedAccount() throws Exception {
