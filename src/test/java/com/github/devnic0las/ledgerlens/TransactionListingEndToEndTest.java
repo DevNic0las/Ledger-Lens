@@ -113,6 +113,29 @@ class TransactionListingEndToEndTest {
     assertEquals(before, after, "listar transações não pode alterar nenhuma tabela");
   }
 
+  /** {@code GET /accounts} paginado: envelope com itens, página e total reais. */
+  @Test
+  void accountsEndpointReturnsAnEnvelopeWithRealTotal() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    for (String name : new String[]{"Aluguel", "Cinema", "Mercado"}) {
+      anAccount(name, "EXPENSE");
+    }
+
+    var first = get("/accounts?page=0&size=2");
+    assertEquals(200, first.statusCode(), first.body());
+    assertTrue(first.body().contains("\"total\":3"), "total da tabela: " + first.body());
+    assertTrue(first.body().contains("\"page\":0"), first.body());
+    assertTrue(first.body().contains("\"Aluguel\""), first.body());
+
+    var second = get("/accounts?page=1&size=2");
+    assertEquals(200, second.statusCode(), second.body());
+    assertTrue(second.body().contains("\"total\":3"),
+            "o total não muda entre páginas: " + second.body());
+    assertTrue(!second.body().contains("\"Aluguel\""),
+            "a segunda página não repete a primeira: " + second.body());
+    assertTrue(second.body().contains("\"Mercado\""), second.body());
+  }
+
   private List<String> counts() {
     return List.of(
             "SELECT count(*) FROM account",

@@ -131,6 +131,12 @@ class ApiExceptionHandler {
             exception.getMessage());
   }
 
+  @ExceptionHandler(com.github.devnic0las.ledgerlens.account.api.InvalidAccountPageException.class)
+  ProblemDetail invalidAccountPage(
+          com.github.devnic0las.ledgerlens.account.api.InvalidAccountPageException exception) {
+    return problem(HttpStatus.BAD_REQUEST, "Invalid pagination", exception.getMessage());
+  }
+
   @ExceptionHandler(InvalidPageSizeException.class)
   ProblemDetail invalidPageSize(InvalidPageSizeException exception) {
     return problem(HttpStatus.BAD_REQUEST, "Invalid page size", exception.getMessage());
