@@ -1,0 +1,35 @@
+# Banco local de desenvolvimento do LedgerLens.
+#
+# Só o banco. A aplicação roda fora do compose, pelo ./mvnw, para que o código carregue
+# quente enquanto se mexe nele.
+#
+# A porta do host é 5432, que NÃO é a que o application.yaml usa por padrão (55432). O
+# application.yaml aponta para 55432; para usar este compose sem tocar em produção, suba a
+# aplicação com SPRING_DATASOURCE_URL apontando para cá. Ver docs/dev/README.md.
+services:
+  db:
+    image: postgres:17
+    container_name: ledgerlens-db
+    environment:
+      # Mesmo banco, usuário e senha do datasource. Senha descartável de desenvolvimento,
+      # igual à que já está no application.yaml.
+      POSTGRES_DB: ll
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: pw
+    ports:
+      - "5432:5432"
+    volumes:
+      - ledgerlens-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # O healthcheck existe para o "docker compose up --wait" só retornar quando o banco
+      # aceitar conexão. Sem ele, o Flyway pode tentar conectar antes do Postgres terminar
+      # de inicializar e a aplicação falha no boot por corrida.
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ll"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  # Volume nomeado: o dado sobrevive a `docker compose down`. Use `down -v` quando quiser
+  # começar do zero, o que também apaga o que o Flyway aplicou.
+  ledgerlens-pgdata:
