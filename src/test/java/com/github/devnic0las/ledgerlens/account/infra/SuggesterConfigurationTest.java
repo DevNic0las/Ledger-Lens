@@ -62,6 +62,35 @@ class SuggesterConfigurationTest {
     });
   }
 
+  /**
+   * O path do endpoint vem da propriedade, e o default continua sendo o dialeto OpenAI. A
+   * asserção lê a URL montada, e não só o tipo do bean: é a URL que decide se o provedor
+   * responde 200 ou 404.
+   */
+  @Test
+  void endpointPathComesFromTheProperty() throws Exception {
+    runner.withPropertyValues("ledgerlens.suggester.api-key=test-key",
+                    "ledgerlens.suggester.base-url=https://exemplo.test",
+                    "ledgerlens.suggester.path=api/v3/chat/completions")
+            .run(context -> assertThat(endpointOf(context.getBean(AccountSuggester.class)))
+                    .isEqualTo("https://exemplo.test/api/v3/chat/completions"));
+
+    runner.withPropertyValues("ledgerlens.suggester.api-key=test-key",
+                    "ledgerlens.suggester.base-url=https://exemplo.test")
+            .run(context -> assertThat(endpointOf(context.getBean(AccountSuggester.class)))
+                    .isEqualTo("https://exemplo.test/v1/chat/completions"));
+  }
+
+  private static String endpointOf(AccountSuggester suggester) {
+    try {
+      var field = HttpAccountSuggester.class.getDeclaredField("endpoint");
+      field.setAccessible(true);
+      return String.valueOf(field.get(suggester));
+    } catch (ReflectiveOperationException exception) {
+      throw new IllegalStateException(exception);
+    }
+  }
+
   /** Uma porta, um adaptador: dois candidatos quebrariam o boot com NoUniqueBeanDefinition. */
   @Test
   void exactlyOneAdapterIsRegisteredInEitherCase() {

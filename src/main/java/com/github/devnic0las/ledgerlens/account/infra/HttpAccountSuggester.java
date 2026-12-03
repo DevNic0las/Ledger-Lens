@@ -67,22 +67,35 @@ public class HttpAccountSuggester implements AccountSuggester {
   private final String model;
   private final Duration timeout;
 
+  /** Caminho de chat do dialeto OpenAI, usado quando nenhum outro é configurado. */
+  public static final String DEFAULT_PATH = "/v1/chat/completions";
+
   /**
-   * @param baseUrl raiz do provedor, sem barra final; o caminho
-   *                {@code /v1/chat/completions} é acrescentado aqui
+   * @param baseUrl raiz do provedor; a barra final é removida
    * @param timeout tempo máximo da chamada inteira — esgotá-lo é falha do provedor, não do
    *                domínio, por isso termina em {@link SuggestionProviderException}
    */
   public HttpAccountSuggester(String baseUrl, String apiKey, String model, Duration timeout) {
+    this(baseUrl, apiKey, model, timeout, DEFAULT_PATH);
+  }
+
+  /**
+   * @param path caminho do endpoint de chat, a partir da raiz da base URL. Existe porque nem
+   *             todo provedor serve chat em {@code /v1/chat/completions}: a Hive serve em
+   *             {@code /api/v3/chat/completions}. Fixar o caminho fazia a URL final sair com o
+   *             prefixo duplicado e o provedor responder 404.
+   */
+  public HttpAccountSuggester(String baseUrl, String apiKey, String model, Duration timeout,
+                              String path) {
     this(HttpClient.newBuilder().connectTimeout(timeout).build(),
-            new ObjectMapper(), baseUrl, apiKey, model, timeout);
+            new ObjectMapper(), baseUrl, apiKey, model, timeout, path);
   }
 
   HttpAccountSuggester(HttpClient httpClient, ObjectMapper objectMapper, String baseUrl,
-                       String apiKey, String model, Duration timeout) {
+                       String apiKey, String model, Duration timeout, String path) {
     this.httpClient = httpClient;
     this.objectMapper = objectMapper;
-    this.endpoint = URI.create(stripTrailingSlash(baseUrl) + "/v1/chat/completions");
+    this.endpoint = URI.create(stripTrailingSlash(baseUrl) + normalisePath(path));
     this.apiKey = apiKey;
     this.model = model;
     this.timeout = timeout;
@@ -214,5 +227,16 @@ public class HttpAccountSuggester implements AccountSuggester {
 
   private static String stripTrailingSlash(String baseUrl) {
     return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+  }
+
+  /**
+   * Garante exatamente uma barra entre a base e o caminho. Sem isso, {@code "api/v3/..."} sem
+   * barra inicial viraria {@code hostapi/v3/...}, e a configuração pareceria certa.
+   */
+  private static String normalisePath(String path) {
+    if (path == null || path.isBlank()) {
+      return DEFAULT_PATH;
+    }
+    return path.startsWith("/") ? path : "/" + path;
   }
 }

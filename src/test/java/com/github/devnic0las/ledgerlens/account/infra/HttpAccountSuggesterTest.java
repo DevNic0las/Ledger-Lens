@@ -35,6 +35,7 @@ class HttpAccountSuggesterTest {
 
   private HttpServer server;
   private final AtomicReference<String> receivedBody = new AtomicReference<>();
+  private final AtomicReference<String> receivedPath = new AtomicReference<>();
   private final AtomicReference<String> receivedAuthorization = new AtomicReference<>();
   private volatile int status = 200;
   private volatile String responseBody = "{}";
@@ -43,7 +44,11 @@ class HttpAccountSuggesterTest {
   @BeforeEach
   void startServer() throws IOException {
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-    server.createContext("/v1/chat/completions", exchange -> {
+    // Contexto na raiz e não no path fixo: assim o teste de path configurável consegue
+    // observar qual caminho a aplicação montou. Com um contexto por path, um path diferente
+    // devolveria 404 do próprio servidor de teste e mascararia o que se quer provar.
+    server.createContext("/", exchange -> {
+      receivedPath.set(exchange.getRequestURI().getPath());
       receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
       receivedAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
       if (delayMillis > 0) {
@@ -245,8 +250,65 @@ class HttpAccountSuggesterTest {
     var suggestion = withSlash.suggest("Compra no mercado", accounts());
 
     assertEquals(0.0, suggestion.confidence(), "a chamada tem que chegar no endpoint correto");
-    assertTrue(receivedBody.get().contains("Mercado"),
-            "o servidor local recebeu a requisição, então a URL ficou correta");
+    assertEquals("/v1/chat/completions", receivedPath.get(),
+            "o default continua sendo o dialeto OpenAI");
+  }
+
+  /**
+   * O caminho do endpoint é configuração, não constante. A Hive expõe chat em
+   * {@code /api/v3/chat/completions}, e fixar {@code /v1/chat/completions} no código fazia a
+   * URL final virar {@code /api/v3/v1/chat/completions} e voltar 404. Todos os testes acima
+   * usam o default, para continuar provando o dialeto OpenAI.
+   */
+  @Test
+  void endpointPathIsConfigurable() {
+    respondWith("{\"choices\":[{\"message\":{\"content\":\"{\\\"accountId\\\":null,"
+            + "\\\"confidence\\\":0.0}\"}}]}");
+    var custom = new HttpAccountSuggester(
+            "http://127.0.0.1:" + server.getAddress().getPort(),
+            "test-key", "gpt-test-model", Duration.ofMillis(1_000),
+            "/api/v3/chat/completions");
+
+    custom.suggest("Compra no mercado", accounts());
+
+    assertEquals("/api/v3/chat/completions", receivedPath.get(),
+            "o path configurado tem que ser usado sem prefixo duplicado");
+  }
+
+  /**
+   * Path informado sem barra inicial tem que funcionar: é como a maioria das pessoas escreve
+   * uma propriedade de configuração. Sem normalizar, a URL viraria {@code hostapi/v3/...}.
+   */
+  @Test
+  void endpointPathWithoutLeadingSlashIsNormalized() {
+    respondWith("{\"choices\":[{\"message\":{\"content\":\"{\\\"accountId\\\":null,"
+            + "\\\"confidence\\\":0.0}\"}}]}");
+    var custom = new HttpAccountSuggester(
+            "http://127.0.0.1:" + server.getAddress().getPort(),
+            "test-key", "gpt-test-model", Duration.ofMillis(1_000),
+            "api/v3/chat/completions");
+
+    var suggestion = custom.suggest("Compra no mercado", accounts());
+
+    assertEquals(0.0, suggestion.confidence());
+    assertEquals("/api/v3/chat/completions", receivedPath.get(),
+            "path sem barra inicial não pode colar na base");
+  }
+
+  /** Base URL com barra final e path customizado não podem duplicar a barra. */
+  @Test
+  void baseUrlWithTrailingSlashAndCustomPathStillBuildsOneSlash() {
+    respondWith("{\"choices\":[{\"message\":{\"content\":\"{\\\"accountId\\\":null,"
+            + "\\\"confidence\\\":0.0}\"}}]}");
+    var custom = new HttpAccountSuggester(
+            "http://127.0.0.1:" + server.getAddress().getPort() + "/",
+            "test-key", "gpt-test-model", Duration.ofMillis(1_000),
+            "/api/v3/chat/completions");
+
+    custom.suggest("Compra no mercado", accounts());
+
+    assertEquals("/api/v3/chat/completions", receivedPath.get(),
+            "barra final da base e barra inicial do path não podem virar duas");
   }
 
   @Test
