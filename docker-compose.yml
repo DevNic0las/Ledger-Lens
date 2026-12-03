@@ -3,9 +3,10 @@
 # Só o banco. A aplicação roda fora do compose, pelo ./mvnw, para que o código carregue
 # quente enquanto se mexe nele.
 #
-# A porta do host é 5432, que NÃO é a que o application.yaml usa por padrão (55432). O
-# application.yaml aponta para 55432; para usar este compose sem tocar em produção, suba a
-# aplicação com SPRING_DATASOURCE_URL apontando para cá. Ver docs/dev/README.md.
+# A porta do host é 5432, que é o default do application.yaml: subir o compose e rodar
+# ./mvnw spring-boot:run funciona sem nenhuma variável. Se a 5432 já estiver ocupada na sua
+# máquina, mude a porta do mapeamento e aponte SPRING_DATASOURCE_URL para ela.
+# Ver docs/dev/README.md.
 services:
   db:
     image: postgres:17
