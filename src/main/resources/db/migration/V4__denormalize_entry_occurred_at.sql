@@ -56,10 +56,15 @@ CREATE TRIGGER entry_sync_occurred_at
     FOR EACH ROW
     EXECUTE FUNCTION entry_sync_occurred_at();
 
--- 5) O índice do extrato filtrado: igualdade por conta, faixa por (occurred_at, id).
+-- 5) O índice do extrato filtrado: igualdade por conta, faixa por (occurred_at, transaction_id).
 --    Nessa ordem o Postgres localiza a conta e lê a página já ordenada, sem sort.
+--
+--    O desempate é transaction_id, não id: o cursor do extrato ancora em
+--    (occurred_at, transaction_id) — a mesma dupla do extrato global. Usar entry.id como
+--    desempate daria ao cursor da conta uma semântica diferente da do cursor global, e o
+--    cliente que trocasse de endpoint veria posições incompatíveis.
 CREATE INDEX entry_account_occurred_idx
-    ON entry (account_id, occurred_at DESC, id DESC);
+    ON entry (account_id, occurred_at DESC, transaction_id DESC);
 
 -- O índice (account_id, transaction_id) fica redundante com o da V1 (entry_transaction_id_idx)
 -- para o join e com o novo para o filtro; não é criado.

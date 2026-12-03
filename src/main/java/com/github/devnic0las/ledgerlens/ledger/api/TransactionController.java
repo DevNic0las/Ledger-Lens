@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.UUID;
+
 /**
  * {@code POST /transactions}: registra um lançamento de dupla entrada.
  *
@@ -80,7 +82,14 @@ class TransactionController {
    *       nenhuma ({@code items} vazio e {@code nextCursor} nulo).</li>
    *   <li>{@code 400} — {@code limit} fora de {@code [1, 100]} ou {@code cursor} que não é um
    *       token válido.</li>
+   *   <li>{@code 404} — {@code accountId} que não existe.</li>
    * </ul>
+   *
+   * <p><b>{@code accountId} filtra o extrato de uma conta.</b> A transação aparece uma vez,
+   * com todos os lançamentos — inclusive os das outras contas da mesma transação. Conta
+   * inexistente é {@code 404}, como em {@code GET /accounts/{id}}; conta sem lançamento é
+   * {@code 200} com {@code items} vazio. As duas respostas são diferentes porque a ação do
+   * cliente é diferente.
    *
    * <p><b>Paginação por keyset, não por {@code page}.</b> O cliente recebe {@code nextCursor}
    * e devolve em {@code ?cursor=}. {@code OFFSET} deslocaria a janela a cada transação nova, e
@@ -94,13 +103,18 @@ class TransactionController {
   @GetMapping
   ResponseEntity<TransactionPageResponse> list(
           @RequestParam(required = false) String cursor,
-          @RequestParam(required = false) Integer limit) {
+          @RequestParam(required = false) Integer limit,
+          @RequestParam(required = false) UUID accountId) {
     int pageSize = limit == null ? DEFAULT_PAGE_SIZE : limit;
     if (pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
       throw new InvalidPageSizeException(pageSize);
     }
 
-    var page = listService.list(CursorCodec.decode(cursor), pageSize);
+    var decodedCursor = CursorCodec.decode(cursor);
+
+    var page = accountId == null
+            ? listService.list(decodedCursor, pageSize)
+            : listService.listByAccount(accountId, decodedCursor, pageSize);
 
     return ResponseEntity.ok(TransactionPageResponse.of(page, CursorCodec::encode));
   }

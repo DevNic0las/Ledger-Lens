@@ -117,7 +117,7 @@ ele **não** prova estão na inspeção de 03/12 em [`docs/STATUS.md`](docs/STAT
 ./mvnw -B verify
 ```
 
-Resultado nesta inspeção: **247 testes, 0 falhas, `BUILD SUCCESS`**.
+Resultado nesta inspeção: **268 testes, 0 falhas, `BUILD SUCCESS`**.
 
 | Classe | Testes | O que prova |
 |--------|-------:|-------------|
@@ -142,11 +142,13 @@ Resultado nesta inspeção: **247 testes, 0 falhas, `BUILD SUCCESS`**.
 | `AccountControllerTest` | 17 | `POST /accounts` (201/409/400), `GET /accounts` (200), `GET /accounts/{id}` (200/404/400), `GET /accounts/{id}/balance` (200/404/400) |
 | `ApiEndToEndTest` | 8 | Servidor + Postgres reais: criação e leitura de conta seguindo o `Location`, `500` sem detalhe interno, idempotência, 409, 422, 400, 404 |
 | `TransactionListingIndexTest` | 3 | O índice `(occurred_at DESC, id DESC)` existe e o planner o usa no keyset |
+| `EntryOccurredAtTest` | 4 | `entry.occurred_at` sincronizado pelo banco; valor divergente é corrigido |
+| `JdbcLedgerRepositoryAccountListingTest` | 8 | Extrato por conta: filtro, dedup de transferência interna, keyset, página não trunca |
 | `JdbcLedgerRepositoryListingTest` | 7 | Extrato: ordem, desempate por id, paginação sem repetir/pular, inserção concorrente |
 | `JdbcLedgerRepositoryQueryCountTest` | 2 | Página cheia custa 2 queries, não 1+N (medido no datasource) |
 | `JdbcAccountRepositoryPaginationTest` | 4 | `OFFSET` de contas: total, página além do fim, ordem total |
-| `TransactionListingControllerTest` | 12 | `GET /transactions`: default, cursor opaco, `limit`, `400` |
-| `TransactionListingEndToEndTest` | 5 | Extrato e envelope de contas pela borda HTTP real |
+| `TransactionListingControllerTest` | 17 | `GET /transactions`: default, cursor opaco, `limit`, `400` |
+| `TransactionListingEndToEndTest` | 9 | Extrato e envelope de contas pela borda HTTP real |
 | `ProblemDetailsEndToEndTest` | 5 | 405/415/406/rota inexistente em `problem+json`; `500` no formato legado e sem vazar interno |
 | `SuggestionHoldsNoTransactionTest` | 2 | Leitura das candidatas dentro da transação; chamada ao provedor fora dela |
 | `CreateAccountCommandTest` | 4 | Id gerado no servidor, campos obrigatórios, formato delegado ao domínio |
@@ -165,7 +167,7 @@ Endpoints da etapa 4:
 | `GET /accounts/{id}` | `200` com a conta · `404` conta inexistente · `400` id que não é UUID |
 | `GET /accounts/{id}/balance` | `200` com `balanceCents` · `404` conta inexistente · `400` id que não é UUID |
 | `POST /transactions` | `201` gravado · `200` duplicata (devolve a original) · `409` chave com conteúdo diferente · `422` regra violada (desbalanceada, conta inexistente, valor ≤ 0) · `400` pedido malformado ou sem `Idempotency-Key` |
-| `GET /transactions` | `200` com `{items, nextCursor}` paginado por keyset · `400` para `limit` fora de `[1,100]` ou `cursor` inválido |
+| `GET /transactions` | `200` com `{items, nextCursor}` paginado por keyset · `?accountId=` filtra o extrato de uma conta · `400` para `limit` fora de `[1,100]` ou `cursor` inválido · `404` para `accountId` inexistente |
 | `GET /actuator/health` | `200 {"status":"UP"}` |
 | `GET /v3/api-docs` | `200`, agora com os paths reais |
 | qualquer endpoint | `500` erro inesperado (bug, estado impossível) · corpo sem detalhe interno: sem stack trace, sem nome de exceção, sem mensagem de código |
@@ -302,6 +304,9 @@ curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
 
 # 23) extrato, primeira página -> 200 com items e, se houver mais, nextCursor
 curl -s -w '\nHTTP=%{http_code}\n' "$B/transactions?limit=2"
+
+# 23b) extrato de uma conta só; conta inexistente -> 404
+curl -s -w '\nHTTP=%{http_code}\n' "$B/transactions?accountId=$CHK_ID&limit=2"
 
 # 24) próxima página: devolva o nextCursor recebido no parâmetro cursor
 curl -s -w '\nHTTP=%{http_code}\n' "$B/transactions?limit=2&cursor=<nextCursor da resposta anterior>"
@@ -591,8 +596,11 @@ Limitações conhecidas:
 - **`GET /accounts` pagina por `OFFSET`.** Adequado à tabela de contas, que muda raramente:
   uma conta criada no meio da navegação desloca a janela por um item. O extrato usa keyset
   justamente porque muda o tempo todo.
-- **`GET /transactions` não filtra por conta.** Lista o histórico global, sem `?accountId=`.
-  Filtrar exigiria join com `entry` e outro índice; ficou fora deste escopo.
+- **`GET /transactions?accountId=` filtra, mas a coluna de data é desnormalizada.** `entry`
+  carrega `occurred_at` copiado da transação, e um trigger do banco mantém a cópia em
+  sincronia. Sem isso o filtro custava 86 ms em 20 mil transações, porque a ordenação vive em
+  `transaction` e o filtro em `entry`, e nenhum índice serve às duas. O custo aceito é o dado
+  duplicado — pago uma vez, na escrita, em troca de leitura de página (0,24 ms).
 - **`GET /transactions` não tem `total`.** Numa lista por keyset o fim é sinalizado por
   `nextCursor` ausente; contar o histórico inteiro a cada página anularia o ganho de paginar.
   `GET /accounts` tem `total` porque contar contas é barato — a assimetria é decisão.
@@ -645,7 +653,7 @@ A etapa do ledger está fechada. O que resta, fora deste escopo:
    atrás de flag na suíte. A validação de 03/12/2026 é um smoke test, não uma medição.
 4. **Calibrar o limiar de `0.5`** com um conjunto de descrições e conta esperada. O limiar foi
    mantido em `0.5` por decisão de 03/12/2026, mas continua escolhido, não medido.
-5. **Filtro por conta em `GET /transactions`** (`?accountId=`) — hoje o extrato é global.
+5. **Auth e rate limit** antes de expor o endpoint — ver item 1.
 6. **Autenticação e escopo por cliente** — hoje qualquer um que alcance a porta escreve no razão.
 7. **Correções de integridade** (PRs separados): imutabilidade no banco, validação de moeda no
    schema, bordas de `long`/`null` no domínio, escopo da chave de idempotência.

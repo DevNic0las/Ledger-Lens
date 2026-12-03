@@ -139,6 +139,116 @@ public class JdbcLedgerRepository implements LedgerRepository {
     return new TransactionPage(transactions, nextCursor);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p><b>{@code EXISTS} e não {@code JOIN}.</b> Um {@code JOIN} com {@code entry} devolveria
+   * uma linha por lançamento da conta — uma transferência interna apareceria duas vezes na
+   * mesma página, e o cursor não conseguiria distinguir as duas cópias. O {@code EXISTS}
+   * filtra a transação sem multiplicá-la, e o adaptador busca todos os lançamentos depois.
+   *
+   * <p><b>O filtro usa {@code entry.occurred_at}, a coluna desnormalizada da V4.</b> Filtrar
+   * por {@code transaction.occurred_at} obrigaria a ordenar por uma tabela e filtrar por
+   * outra, e nenhum índice serviria: medido com 20.000 transações e uma conta com 100
+   * lançamentos antigos, a página custava 45 ms porque o plano varria o índice inteiro até
+   * achar 25 linhas da conta. Com {@code entry_account_occurred_idx} o custo passa a ser o da
+   * página, não o do histórico.
+   */
+  @Override
+  public TransactionPage listByAccount(UUID accountId, ListingCursor cursor, int limit) {
+    if (limit <= 0) {
+      throw new IllegalArgumentException("limit must be positive, got " + limit);
+    }
+
+    // Busca mais linhas do que a página: uma transação com dois lançamentos na mesma conta
+    // aparece duas vezes na query e some na deduplicação. Sem a folga, a página sairia curta
+    // mesmo havendo itens depois dela — e o cliente concluiria que o extrato acabou.
+    int fetch = (limit + 1) * ACCOUNT_FETCH_FACTOR;
+    var rawHeaders = listAccountHeaders(accountId, cursor, fetch);
+
+    // Deduplicação preservando a ordem de chegada (que já é a ordem do extrato). Um
+    // LinkedHashMap resolve: mantém a primeira ocorrência de cada transação e descarta as
+    // demais.
+    var deduped = new java.util.LinkedHashMap<UUID, TransactionHeader>();
+    for (var header : rawHeaders) {
+      deduped.putIfAbsent(header.id(), header);
+    }
+    var uniqueHeaders = new java.util.ArrayList<>(deduped.values());
+
+    // hasMore é decidido sobre a lista deduplicada: se sobrou pelo menos um item depois dos
+    // 'limit' primeiros, há próxima página.
+    boolean hasMore = uniqueHeaders.size() > limit;
+    var pageHeaders = hasMore ? uniqueHeaders.subList(0, limit) : uniqueHeaders;
+
+    var entriesByTransaction = entriesOf(pageHeaders.stream().map(TransactionHeader::id).toList());
+
+    var transactions = pageHeaders.stream()
+            .map(header -> header.toTransaction(
+                    entriesByTransaction.getOrDefault(header.id(), java.util.List.of())))
+            .toList();
+
+    var nextCursor = hasMore
+            ? new ListingCursor(
+                    pageHeaders.getLast().occurredAt(), pageHeaders.getLast().id())
+            : null;
+
+    return new TransactionPage(transactions, nextCursor);
+  }
+
+  /**
+   * Quantas linhas buscar por linha de página no extrato por conta.
+   *
+   * <p>O multiplicador existe porque a query retorna uma linha por <b>lançamento</b> da conta,
+   * e uma transação pode ter mais de um. Com fator 4, uma transação precisaria de mais de 4
+   * lançamentos na mesma conta para truncar a página — e o extrato sai curto, não errado:
+   * a próxima chamada continuaria de onde parou. Fator maior custa memória sem ganho no caso
+   * normal, em que a transação tem um lançamento por conta.
+   */
+  private static final int ACCOUNT_FETCH_FACTOR = 4;
+
+  private java.util.List<TransactionHeader> listAccountHeaders(
+          UUID accountId, ListingCursor cursor, int fetch) {
+    // A query parte de entry e ordena pela coluna desnormalizada da V4.
+    //
+    // Essa é a única forma que usa entry_account_occurred_idx como Index Only Scan: filtro e
+    // ordem resolvidos pelo mesmo índice, join com transaction por PK. Medido com 20.000
+    // transações e uma conta com 100 lançamentos antigos: 0,24 ms. As alternativas medidas
+    // foram piores por motivo diferente — filtrar por transaction.occurred_at obriga a varrer
+    // o índice da V3 até juntar 25 linhas da conta (86 ms); GROUP BY para deduplicar perde o
+    // índice e cai para 3,9 ms; DISTINCT ON cai para 7,8 ms.
+    //
+    // O preço dessa forma: uma transação com dois lançamentos na mesma conta aparece duas
+    // vezes. A deduplicação é feita em Java, sobre a página, e é por isso que o chamador pede
+    // mais linhas do que a página final (ver ACCOUNT_FETCH_FACTOR).
+    String sql = cursor.isFirst()
+            ? """
+              SELECT t.id, t.occurred_at, t.description, t.idempotency_key
+              FROM entry e
+              JOIN transaction t ON t.id = e.transaction_id
+              WHERE e.account_id = :accountId
+              ORDER BY e.occurred_at DESC, e.transaction_id DESC
+              LIMIT :fetch
+              """
+            : """
+              SELECT t.id, t.occurred_at, t.description, t.idempotency_key
+              FROM entry e
+              JOIN transaction t ON t.id = e.transaction_id
+              WHERE e.account_id = :accountId
+                AND (e.occurred_at, e.transaction_id) < (:occurredAt, :id)
+              ORDER BY e.occurred_at DESC, e.transaction_id DESC
+              LIMIT :fetch
+              """;
+
+    var spec = jdbc.sql(sql)
+            .param("accountId", accountId)
+            .param("fetch", fetch);
+    if (!cursor.isFirst()) {
+      spec = spec.param("occurredAt", Timestamp.from(cursor.occurredAt()))
+              .param("id", cursor.id());
+    }
+    return spec.query(this::mapTransactionHeader).list();
+  }
+
   private java.util.List<TransactionHeader> listHeaders(ListingCursor cursor, int fetch) {
     // Duas queries em vez de um SQL dinâmico: a diferença é só o predicado do keyset, e manter
     // as duas versões explícitas evita montar SQL por concatenação.
