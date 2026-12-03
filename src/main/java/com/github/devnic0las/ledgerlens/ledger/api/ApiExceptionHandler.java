@@ -120,6 +120,22 @@ class ApiExceptionHandler {
     return problem;
   }
 
+  /**
+   * Cursor ilegível ou {@code limit} fora da faixa: o token e o número vêm do cliente, então é
+   * pedido malformado ({@code 400}), não falha nossa. Sem este handler, um token torto viraria
+   * {@code 500} — e um bug do cliente apareceria como indisponibilidade do servidor.
+   */
+  @ExceptionHandler(CursorCodec.InvalidCursorException.class)
+  ProblemDetail invalidCursor(CursorCodec.InvalidCursorException exception) {
+    return problem(HttpStatus.BAD_REQUEST, "Invalid cursor",
+            exception.getMessage());
+  }
+
+  @ExceptionHandler(InvalidPageSizeException.class)
+  ProblemDetail invalidPageSize(InvalidPageSizeException exception) {
+    return problem(HttpStatus.BAD_REQUEST, "Invalid page size", exception.getMessage());
+  }
+
   private static ProblemDetail problem(HttpStatus status, String title, String detail) {
     var problem = ProblemDetail.forStatusAndDetail(status, detail);
     problem.setTitle(title);
