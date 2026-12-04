@@ -3,7 +3,7 @@
 > **Este documento é histórico, não um retrato do presente.** Cada seção abaixo descreve o
 > repositório **no momento da inspeção indicada**. Seções antigas não são reescritas: quando o
 > estado muda, uma nova inspeção datada é acrescentada ao final. Para o estado corrente, leia a
-> **última inspeção** ([03/12/2026 (3)](#inspeção-de-2026-12-03-3--extrato-filtrado-por-conta-branch-feattransactions-filter-by-account)).
+> **última inspeção** ([04/12/2026](#inspeção-de-2026-12-04--correção-da-paginação-do-extrato-filtrado-branch-feattransactions-filter-by-account)).
 
 Relatório gerado a partir da inspeção do repositório na branch `docs/readme-and-status`
 (base: `main` em `cdffa99`). Nada aqui foi inferido de intenção ou de mensagem de commit:
@@ -1564,3 +1564,111 @@ BUILD SUCCESS
 Frente à inspeção de 03/12 (2) (247), entraram 21 testes: `EntryOccurredAtTest` 4,
 `JdbcLedgerRepositoryAccountListingTest` 8, `TransactionListingControllerTest` de 12 para 17 e
 `TransactionListingEndToEndTest` de 5 para 9.
+
+---
+
+# Inspeção de 2026-12-04 — correção da paginação do extrato filtrado (branch `feat/transactions-filter-by-account`)
+
+Inspeção de revisão sobre o PR #33, **sem commit**: o que está descrito aqui é o working tree.
+Base: `feat/transactions-list-and-pagination` em `908c150`. Nada acima foi reescrito.
+
+## O que mudou no working tree
+
+| Item | Antes | Agora |
+|------|-------|-------|
+| Deduplicação do extrato por conta | em Java, sobre a página, com fator de busca fixo | dentro do SQL, antes do join |
+| Fator de busca `4` | heurística que encurtava a página com muitos lançamentos | **removido** |
+| Página do extrato filtrado | podia sair curta mesmo havendo itens | sempre completa |
+
+## Por que o fator era um defeito e não um ajuste
+
+A query retornava uma linha por **lançamento**, então uma transação com vários lançamentos na
+mesma conta aparecia repetida. Deduplicar em Java exigia buscar mais linhas que a página, e o
+fator `4` era um palpite: uma transação com mais de quatro lançamentos na mesma conta fazia a
+página sair curta. O extrato não corrompia — a próxima chamada continuava — mas o cliente
+concluía que o histórico tinha acabado antes da hora.
+
+A correção move a deduplicação para dentro da subconsulta:
+
+```sql
+FROM (
+    SELECT DISTINCT e.occurred_at, e.transaction_id
+    FROM entry e
+    WHERE e.account_id = :accountId
+    ORDER BY e.occurred_at DESC, e.transaction_id DESC
+    LIMIT :fetch
+) picked
+JOIN transaction t ON t.id = picked.transaction_id
+```
+
+O `DISTINCT` roda sobre `entry_account_occurred_idx`, e o `LIMIT` passa a incidir sobre
+transações distintas. Não há mais folga: `fetch = limit + 1`, como no extrato global.
+
+**A ordem importa, e foi medida.** `DISTINCT` com join direto custa 48 ms, porque o planner
+passa a ordenar por `t.occurred_at` e varre o histórico. Deduplicar **antes** do join preserva
+o `Index Only Scan` e custa 0,319 ms — contra ~0,24 ms da heurística, com página sempre correta.
+A otimização de ~0,24 ms foi preservada; o que saiu foi a heurística.
+
+## Dívidas abertas
+
+Tabela única, consolidada a partir das inspeções de 17/11 a 04/12. A coluna "registrada em" é a
+data em que a dívida apareceu no documento pela primeira vez; a inspeção corrente repete toda
+dívida ainda aberta.
+
+| Dívida | Registrada em | Status |
+|---|---|---|
+| Lançamentos mutáveis no banco: `UPDATE`/`DELETE` em `entry` aceitos, sem `REVOKE` nem trigger; imutabilidade só no modelo Java | 19/11 | Aberta |
+| Banco não valida balanceamento nem moeda: aceita transação desbalanceada e mistura de moedas; `currency` é `CHAR(3)` sem `CHECK` de formato | 19/11 | Aberta |
+| Bordas do domínio: overflow de `long` fecha transação desbalanceada; `direction = null` conta como crédito; `Entry.id` sem validação de nulidade nem de duplicidade | 19/11 | Aberta |
+| Sem estorno: não há operação, tipo de lançamento nem coluna ligando um lançamento ao original | 19/11 | Aberta |
+| `idempotency_key` global, sem escopo por cliente/conta e sem `CHECK` de tamanho | 19/11 | Aberta |
+| Leitura header + entries em dois statements em `findById`/`findByIdempotencyKey`, sem transação de leitura | 19/11 | Aberta — o extrato não tem esse problema; as leituras por id continuam com ele |
+| Proteção da `main` não verificável: `gh` não está no ambiente e a API responde `401` sem token | 19/11 (inalterada desde 17/11) | Aberta |
+| Sem autenticação: qualquer cliente que alcance a porta cria conta, posta transação e lê o extrato inteiro | 25/11 | Aberta — com o filtro por conta, a leitura do razão ficou mais direcionada, mas continua aberta a qualquer um |
+| O teste do `500` depende de o schema não validar ISO 4217 | 27/11 | Aberta — gatilho acordado em 27/11: se o `CHECK` entrar, o teste é reescrito para injetar falha no adaptador, **não** afrouxado |
+| O fake não entende idioma: casa palavra exata, sem plural, `stemming` nem sinônimo | 28/11 | Aberta |
+| O limiar `0.5` não foi calibrado contra nada | 28/11 | Aberta — confirmada em 03/12: o teste manual não mede acerto |
+| Não há teste de que o `502` acontece com um provedor real indisponível | 28/11 | Aberta — parcialmente mitigada em 01/12 |
+| O adaptador HTTP não é exercitado por nenhum teste automatizado contra provedor real | 01/12 | Aberta — parcialmente endereçada em 03/12 (execução manual) |
+| O prompt não é protegido contra injeção | 01/12 | Aberta — mitigação parcial: id inventado é descartado |
+| Nenhum limite de gasto nem rate limit na chamada ao provedor | 01/12 | Aberta |
+| Leitura das candidatas e chamada ao provedor deixaram de ser o mesmo instante | 01/12 | Aberta |
+| O corte de candidatas é feito em memória sobre `findAll()` | 02/12 | Aberta |
+| O seletor casa só pelo nome da conta | 02/12 | Aberta |
+| `AccountSuggestionServiceTest` mocka o `CandidateAccountSelector` | 02/12 (2) | Aberta |
+| Nenhum teste de integração da suíte exercita o provedor real, nem atrás de flag | 03/12 | Aberta |
+| A validação manual cobriu 9 contas e descrições quase iguais aos nomes | 03/12 | Aberta |
+| `GET /accounts` pagina por `OFFSET`, então conta criada entre páginas desloca a janela | 03/12 (2) | Aberta — aceito |
+| O cursor do extrato não é assinado: base64 decodifica e pode ser forjado | 03/12 (2) | Aberta por decisão |
+| `GET /transactions` devolve todos os lançamentos de cada transação, sem limite por resposta | 03/12 (2) | Aberta |
+| **`UPDATE transaction.occurred_at` dessincroniza `entry.occurred_at`**: o trigger está em `entry`, então mudar a data da transação não propaga, e o extrato filtrado passa a ordenar por uma data que não é a da transação. Confirmado empiricamente (2 linhas divergentes após um `UPDATE`). A correção proposta é uma migration que torne `occurred_at` imutável depois do primeiro lançamento — **decisão do usuário, pendente** | 03/12 (3) | Aberta — regra acordada: imutável após existir lançamento; o banco deve garantir, não só o Java. **V5 não criada**: aguarda aprovação |
+| **`session_replication_role = replica` desabilita o trigger** e permite gravar `entry.occurred_at` divergente (é o que `pg_restore` faz por padrão). Confirmado empiricamente | 03/12 (3) | Aberta — **script de reparação existe** em `docs/scripts/check-entry-occurred-at.sql` (verifica, repara só as divergentes, idempotente, aborta se sobrar divergência), com 4 testes de integração em `EntryOccurredAtRecoveryTest`. Não roda automaticamente: é operação manual pós-restauração |
+| **O `SELECT` extra do trigger `entry_sync_occurred_at` não foi medido sob carga em lote**: há uma leitura adicional de `transaction` por linha de `entry` inserida, e o custo em importação massiva é desconhecido | 03/12 (3) | Aberta — sem medição; medir antes de qualquer importação em volume |
+
+**Fechada nesta inspeção:** o fator de busca `4` (03/12 (3)) — removido do working tree, junto
+com os testes que passaram a exigir página completa com 10 lançamentos por transação. A dívida
+não é repetida na tabela porque deixou de existir no código; a correção ainda não está commitada.
+
+Fechadas nas inspeções anteriores e por isso fora da tabela: sem API REST (19/11), sem
+porta/adaptador para `Account` (19/11), `application.yaml` sem datasource (19/11), testes de
+concorrência no nível do banco (19/11), ausência de modelo real de IA (28/11), erros fora do
+RFC 9457 (01/12), chamada remota dentro da transação (01/12), prompt com a tabela inteira
+(28/11), adaptador nunca exercitado (01/12), `GET /accounts` sem paginação (25/11) e ausência
+de `GET /transactions` (25/11).
+
+`docs/STATUS.md` é histórico por decisão: a seção de 03/12 (3) continua com a contagem daquele
+dia (268); a contagem corrente é a desta seção.
+
+## Resultado do build
+
+```
+$ ./mvnw clean verify
+Tests run: 274, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS
+```
+
+Frente à inspeção de 03/12 (3) (268), entraram 6 testes: `EntryOccurredAtRecoveryTest` 4 (novo),
+`JdbcLedgerRepositoryAccountListingTest` de 8 para 10 (dois testes de página completa com muitos
+lançamentos por transação). O teste antigo `manyEntriesPerTransactionDoNotTruncateThePage` foi
+reescrito como `manyEntriesPerTransactionStillFillThePage`, com 10 lançamentos por transação em
+vez de 4 — o caso que a heurística não passava.
