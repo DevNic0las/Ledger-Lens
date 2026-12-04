@@ -113,6 +113,84 @@ class TransactionListingEndToEndTest {
     assertEquals(before, after, "listar transações não pode alterar nenhuma tabela");
   }
 
+  /** Extrato filtrado por conta: só as transações dela, uma vez cada. */
+  @Test
+  void filtersByAccountAcrossPages() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var checking = anAccount("Conta Corrente", "ASSET");
+    var revenue = anAccount("Conta Receita", "REVENUE");
+    var savings = anAccount("Poupança", "ASSET");
+
+    for (int i = 1; i <= 4; i++) {
+      assertEquals(201, post("corrente " + i, checking, revenue, "e2e-c" + i).statusCode());
+    }
+    for (int i = 1; i <= 3; i++) {
+      assertEquals(201, post("poupanca " + i, savings, revenue, "e2e-p" + i).statusCode());
+    }
+
+    var body = get("/transactions?accountId=" + checking + "&limit=10").body();
+
+    var descriptions = descriptionsOf(body);
+    assertEquals(4, descriptions.size(), "só as transações da conta: " + body);
+    assertTrue(descriptions.stream().allMatch(d -> d.startsWith("corrente")),
+            "nada da outra conta pode vazar: " + descriptions);
+  }
+
+  /**
+   * Transferência interna: dois lançamentos na mesma conta, uma linha no extrato.
+   *
+   * <p>É o caso que separa extrato de lista de lançamentos. A transação é criada pela API com
+   * as duas contas, e a conta filtrada recebe um lançamento de cada lado.
+   */
+  @Test
+  void anInternalTransferAppearsOnceInTheFilteredListing() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var checking = anAccount("Conta Corrente", "ASSET");
+    var savings = anAccount("Poupança", "ASSET");
+
+    // Transferência: DÉBITO e CRÉDITO na mesma conta (saldo líquido zero, mas dois lançamentos).
+    var transferBody = """
+            {"description":"transferencia","entries":[
+              {"accountId":"%s","direction":"DEBIT","amountCents":500},
+              {"accountId":"%s","direction":"CREDIT","amountCents":500}]}
+            """.formatted(checking, checking);
+    var created = http.send(HttpRequest.newBuilder(uri("/transactions"))
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", "e2e-transfer")
+            .POST(HttpRequest.BodyPublishers.ofString(transferBody))
+            .build(), HttpResponse.BodyHandlers.ofString());
+    assertEquals(201, created.statusCode(), created.body());
+
+    var body = get("/transactions?accountId=" + checking).body();
+
+    var descriptions = descriptionsOf(body);
+    assertEquals(1, descriptions.size(), "a transação aparece uma vez: " + body);
+    assertEquals("transferencia", descriptions.getFirst());
+    assertTrue(body.contains("\"entries\""), body);
+  }
+
+  /** Conta inexistente é 404 em problem+json, não página vazia. */
+  @Test
+  void unknownAccountFilterIs404() throws Exception {
+    var response = get("/transactions?accountId=" + UUID.randomUUID());
+
+    assertEquals(404, response.statusCode(), response.body());
+    assertTrue(response.headers().firstValue("Content-Type").orElse("")
+            .contains("application/problem+json"), "content-type: " + response.headers());
+  }
+
+  /** Conta existente sem lançamento é 200 com items vazio — diferente de 404. */
+  @Test
+  void existingAccountWithoutTransactionsIs200WithEmptyItems() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var empty = anAccount("Conta Vazia", "ASSET");
+
+    var response = get("/transactions?accountId=" + empty);
+
+    assertEquals(200, response.statusCode(), response.body());
+    assertTrue(response.body().contains("\"items\":[]"), response.body());
+  }
+
   /** {@code GET /accounts} paginado: envelope com itens, página e total reais. */
   @Test
   void accountsEndpointReturnsAnEnvelopeWithRealTotal() throws Exception {

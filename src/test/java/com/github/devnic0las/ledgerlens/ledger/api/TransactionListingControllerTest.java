@@ -180,6 +180,68 @@ class TransactionListingControllerTest {
             .andExpect(jsonPath("$.title").value("Invalid cursor"));
   }
 
+  // ---------- filtro por conta ----------
+
+  @Test
+  void passesTheAccountIdToTheFilteredUseCase() throws Exception {
+    var accountId = UUID.randomUUID();
+    when(listService.listByAccount(eq(accountId), any(), anyInt()))
+            .thenReturn(pageWith(oneTransaction()));
+
+    mvc.perform(get("/transactions").param("accountId", accountId.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items.length()").value(1));
+  }
+
+  /** Sem accountId, o caminho global é usado — o filtro não vaza para a listagem geral. */
+  @Test
+  void withoutAccountIdUsesTheGlobalUseCase() throws Exception {
+    when(listService.list(any(), anyInt())).thenReturn(pageWith());
+
+    mvc.perform(get("/transactions"))
+            .andExpect(status().isOk());
+
+    verify(listService, org.mockito.Mockito.never())
+            .listByAccount(any(), any(), anyInt());
+  }
+
+  /** Conta inexistente é 404, não lista vazia: a ação do cliente é diferente. */
+  @Test
+  void unknownAccountIs404() throws Exception {
+    var accountId = UUID.randomUUID();
+    when(listService.listByAccount(eq(accountId), any(), anyInt()))
+            .thenThrow(new com.github.devnic0las.ledgerlens.account.domain.exception
+                    .AccountNotFoundException(accountId));
+
+    mvc.perform(get("/transactions").param("accountId", accountId.toString()))
+            .andExpect(status().isNotFound())
+            .andExpect(content().contentTypeCompatibleWith("application/problem+json"));
+  }
+
+  /** accountId que não é UUID é 400: o Spring falha na conversão antes do controller. */
+  @Test
+  void malformedAccountIdIs400() throws Exception {
+    mvc.perform(get("/transactions").param("accountId", "nao-e-uuid"))
+            .andExpect(status().isBadRequest())
+            .andExpect(content().contentTypeCompatibleWith("application/problem+json"));
+  }
+
+  /** O filtro combina com paginação: cursor e accountId juntos. */
+  @Test
+  void combinesAccountFilterWithCursor() throws Exception {
+    var accountId = UUID.randomUUID();
+    var cursor = new ListingCursor(OCCURRED_AT, TX_ID);
+    var token = CursorCodec.encode(cursor);
+    when(listService.listByAccount(eq(accountId), eq(cursor), anyInt()))
+            .thenReturn(pageWith(oneTransaction()));
+
+    mvc.perform(get("/transactions")
+                    .param("accountId", accountId.toString())
+                    .param("cursor", token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items.length()").value(1));
+  }
+
   private static TransactionPage pageWith(Transaction... transactions) {
     return new TransactionPage(List.of(transactions), null);
   }

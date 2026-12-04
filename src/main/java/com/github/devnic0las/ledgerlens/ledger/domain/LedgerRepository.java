@@ -51,6 +51,28 @@ public interface LedgerRepository {
   TransactionPage list(ListingCursor cursor, int limit);
 
   /**
+   * Uma página do extrato <b>de uma conta</b>: só as transações que têm lançamento nela.
+   *
+   * <p><b>Uma vez por transação, com todos os lançamentos.</b> Uma transferência entre duas
+   * contas tem um lançamento em cada; no extrato de uma delas a transação aparece <b>uma</b>
+   * vez, com os dois lançamentos. É o que um extrato bancário faz, e é também o que mantém o
+   * keyset correto — uma linha por lançamento repetiria a mesma transação na página sem que o
+   * cursor conseguisse distingui-las.
+   *
+   * <p><b>A conta não precisa existir para esta chamada.</b> A porta não valida existência;
+   * quem traduz "conta inexistente" em erro de negócio é a camada de aplicação, que tem a
+   * porta {@code AccountRepository}. Aqui, conta sem lançamento e conta inexistente devolvem
+   * a mesma página vazia.
+   *
+   * <p>Ordenação e contrato de {@code limit} são os mesmos de {@link #list}.
+   *
+   * @param accountId conta cujo extrato se quer
+   * @param cursor posição inicial; use {@link ListingCursor#first()} para começar do topo
+   * @param limit máximo de transações na página
+   */
+  TransactionPage listByAccount(UUID accountId, ListingCursor cursor, int limit);
+
+  /**
    * Saldo derivado dos lançamentos da conta, em centavos inteiros, respeitando o lado
    * normal do tipo de conta: {@code ASSET}/{@code EXPENSE} somam débito,
    * {@code LIABILITY}/{@code EQUITY}/{@code REVENUE} somam crédito.
