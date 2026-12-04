@@ -174,30 +174,85 @@ class JdbcLedgerRepositoryAccountListingTest {
   }
 
   /**
-   * A deduplicação não pode cortar a página antes dos itens que existem.
+   * Página completa mesmo com MUITOS lançamentos da mesma conta por transação.
    *
-   * <p>Cada transação aqui tem QUATRO lançamentos na conta filtrada. Sem folga na busca, a
-   * página sairia com 1 item achando que acabou, e os outros ficariam invisíveis. Com o fator
-   * de busca, a página completa e o cursor aponta para o lugar certo.
+   * <p>Este é o teste que a heurística de fator de busca não passava: com 10 lançamentos por
+   * transação, buscar apenas alguns múltiplos do limite devolvia menos itens do que a página,
+   * e o cliente concluiria que o extrato acabou. A deduplicação agora acontece no SQL, e o
+   * LIMIT é aplicado sobre transações distintas — a página sai sempre completa.
    */
   @Test
-  void manyEntriesPerTransactionDoNotTruncateThePage() {
+  void manyEntriesPerTransactionStillFillThePage() {
     var base = Instant.parse("2026-10-05T10:00:00Z");
-    for (int i = 1; i <= 5; i++) {
-      insert(UUID.randomUUID(), "t" + i, "k" + i, base.plusSeconds(i), java.util.List.of(
-              new Entry(UUID.randomUUID(), checking, Direction.DEBIT, 100),
-              new Entry(UUID.randomUUID(), checking, Direction.DEBIT, 100),
-              new Entry(UUID.randomUUID(), checking, Direction.DEBIT, 100),
-              new Entry(UUID.randomUUID(), revenue, Direction.CREDIT, 300)));
+    // 10 lançamentos na MESMA conta por transação — bem acima do antigo fator 4.
+    for (int i = 1; i <= 6; i++) {
+      var entries = new java.util.ArrayList<Entry>();
+      for (int j = 0; j < 10; j++) {
+        entries.add(new Entry(UUID.randomUUID(), checking, Direction.DEBIT, 10));
+      }
+      entries.add(new Entry(UUID.randomUUID(), revenue, Direction.CREDIT, 100));
+      insert(UUID.randomUUID(), "t" + i, "k" + i, base.plusSeconds(i), entries);
     }
 
     var page = repository.listByAccount(checking, ListingCursor.first(), 3);
 
     assertEquals(3, page.transactions().size(),
-            "quatro lançamentos na mesma conta não podem encolher a página");
-    assertEquals(List.of("t5", "t4", "t3"),
+            "dez lançamentos por transação não podem encolher a página");
+    assertEquals(List.of("t6", "t5", "t4"),
             page.transactions().stream().map(Transaction::description).toList());
-    assertTrue(page.hasMore(), "ainda há t2 e t1");
+    assertTrue(page.hasMore(), "ainda há t3, t2 e t1");
+  }
+
+  /**
+   * Varredura completa com muitos lançamentos por transação: nenhum item repetido ou perdido.
+   *
+   * <p>Prova que a deduplicação no SQL não descarta uma transação inteira por engano — o risco
+   * de deduplicar antes do LIMIT é justamente cortar o conjunto errado.
+   */
+  @Test
+  void walksTheWholeAccountListingWithTenEntriesPerTransaction() {
+    var base = Instant.parse("2026-10-06T10:00:00Z");
+    for (int i = 1; i <= 7; i++) {
+      var entries = new java.util.ArrayList<Entry>();
+      for (int j = 0; j < 10; j++) {
+        entries.add(new Entry(UUID.randomUUID(), checking, Direction.DEBIT, 10));
+      }
+      entries.add(new Entry(UUID.randomUUID(), revenue, Direction.CREDIT, 100));
+      insert(UUID.randomUUID(), "t" + i, "k" + i, base.plusSeconds(i), entries);
+    }
+
+    var seen = new ArrayList<String>();
+    var cursor = ListingCursor.first();
+    int pages = 0;
+    while (true) {
+      var page = repository.listByAccount(checking, cursor, 2);
+      page.transactions().forEach(t -> seen.add(t.description()));
+      pages++;
+      if (!page.hasMore()) {
+        break;
+      }
+      cursor = page.nextCursor();
+      assertTrue(pages < 10, "paginação não terminou");
+    }
+
+    assertEquals(List.of("t7", "t6", "t5", "t4", "t3", "t2", "t1"), seen,
+            "nenhuma transação pode ser repetida ou perdida");
+    assertEquals(4, pages, "7 itens em páginas de 2 dão 4 páginas");
+  }
+
+  /** A última página de um extrato filtrado não oferece cursor. */
+  @Test
+  void theLastFilteredPageHasNoCursor() {
+    var base = Instant.parse("2026-10-07T10:00:00Z");
+    for (int i = 1; i <= 3; i++) {
+      post("t" + i, "k" + i, 100, checking, revenue, base.plusSeconds(i));
+    }
+
+    var page = repository.listByAccount(checking, ListingCursor.first(), 10);
+
+    assertEquals(3, page.transactions().size());
+    assertNull(page.nextCursor());
+    assertFalse(page.hasMore());
   }
 
   private void post(String description, String key, long cents, UUID debit, UUID credit) {
