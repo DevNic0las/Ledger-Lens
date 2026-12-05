@@ -117,7 +117,7 @@ ele **não** prova estão na inspeção de 03/12 em [`docs/STATUS.md`](docs/STAT
 ./mvnw -B verify
 ```
 
-Resultado nesta inspeção: **268 testes, 0 falhas, `BUILD SUCCESS`**.
+Resultado nesta inspeção: **274 testes, 0 falhas, `BUILD SUCCESS`**.
 
 | Classe | Testes | O que prova |
 |--------|-------:|-------------|
@@ -504,8 +504,9 @@ domínio — aceitável hoje, mas a resolver se um dos dois crescer.
 
 O que funciona hoje, pela API e contra o Postgres: criar e ler contas, postar transação com
 idempotência, consultar saldo derivado e sugerir conta por descrição — com o fake ou com um
-provedor real, se houver chave. Não há autenticação, paginação, estorno nem imutabilidade
-imposta pelo banco — ver limitações.
+provedor real, se houver chave. Não há autenticação, estorno nem imutabilidade imposta pelo
+banco — ver limitações. As leituras são paginadas: o extrato por keyset (`nextCursor`) e a
+listagem de contas por `OFFSET` (`page`/`size` com `total`).
 
 ## 6. Decisões e limitações
 
@@ -583,6 +584,10 @@ Decisões registradas que afetam o comportamento:
 
 Limitações conhecidas:
 
+- **Projeto de demonstração, para uso local.** Não há autenticação nem rate limit em endpoint
+  nenhum, incluindo `POST /transactions/suggest-account`, que chama o provedor de IA e custa
+  token a cada requisição. Rodar exposto na internet exige, no mínimo, autenticação e limite de
+  gasto antes.
 - **Lançamentos mutáveis no banco.** Não há `REVOKE`/trigger que impeça `UPDATE`/`DELETE` em
   `entry`. A imutabilidade hoje é garantida só pelo modelo Java.
 - **O banco não valida balanceamento nem moeda.** Aceita transação desbalanceada e mistura de

@@ -1555,6 +1555,10 @@ dia (247); a contagem corrente é a desta seção.
 
 ## Resultado do build
 
+> **Histórico — número da inspeção de 04/12/2026, não o estado atual.** A contagem corrente do
+> projeto é **274 testes, 0 falhas**, na inspeção de 03/12 (3) logo acima. As duas seções
+> convivem porque este documento não reescreve o passado; o número que vale hoje é o de 274.
+
 ```
 $ ./mvnw clean verify
 Tests run: 268, Failures: 0, Errors: 0, Skipped: 0
