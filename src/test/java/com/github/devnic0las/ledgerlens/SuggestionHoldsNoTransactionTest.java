@@ -159,6 +159,11 @@ class SuggestionHoldsNoTransactionTest {
     public void save(Account account) {
       delegate.save(account);
     }
+
+    @Override
+    public com.github.devnic0las.ledgerlens.account.domain.AccountPage findPage(int offset, int limit) {
+      return delegate.findPage(offset, limit);
+    }
   }
 
   static class ObservingSuggester implements AccountSuggester {

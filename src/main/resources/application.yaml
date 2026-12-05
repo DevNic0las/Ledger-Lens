@@ -40,6 +40,10 @@ ledgerlens:
 
 logging:
   level:
-    org.springframework.web: TRACE
-    org.springframework.security: TRACE
+    # TRACE de web/security ficou aqui como depuração e virou padrão de runtime: enche o log
+    # em toda requisição e não é o nível que se quer esquecido num arquivo versionado. Quem
+    # precisar depurar liga por ambiente (LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB=TRACE) sem
+    # alterar o repositório.
+    org.springframework.web: INFO
+    org.springframework.security: INFO
 

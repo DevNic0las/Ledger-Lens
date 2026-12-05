@@ -4,6 +4,7 @@ import com.github.devnic0las.ledgerlens.account.application.AccountBalanceServic
 import com.github.devnic0las.ledgerlens.account.application.AccountQueryService;
 import com.github.devnic0las.ledgerlens.account.application.CreateAccountService;
 import com.github.devnic0las.ledgerlens.account.domain.Account;
+import com.github.devnic0las.ledgerlens.account.domain.AccountPage;
 import com.github.devnic0las.ledgerlens.account.domain.AccountType;
 import com.github.devnic0las.ledgerlens.account.domain.exception.AccountAlreadyExistsException;
 import com.github.devnic0las.ledgerlens.account.domain.exception.AccountNotFoundException;
@@ -117,28 +118,67 @@ class AccountControllerTest {
   // ---------- GET /accounts ----------
 
   @Test
-  void listsAllAccounts() throws Exception {
-    when(queryService.findAll()).thenReturn(List.of(
-            new Account(ACCOUNT_ID, "Conta Corrente", "BRL", AccountType.ASSET),
-            new Account(UUID.fromString("22222222-2222-2222-2222-222222222222"),
-                    "Conta Receita", "USD", AccountType.REVENUE)));
+  void listsAccountsInAnEnvelopeWithTheTotal() throws Exception {
+    when(queryService.findPage(0, AccountController.DEFAULT_PAGE_SIZE)).thenReturn(new AccountPage(
+            List.of(
+                    new Account(ACCOUNT_ID, "Conta Corrente", "BRL", AccountType.ASSET),
+                    new Account(UUID.fromString("22222222-2222-2222-2222-222222222222"),
+                            "Conta Receita", "USD", AccountType.REVENUE)),
+            2));
 
     mvc.perform(get("/accounts"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.length()").value(2))
-            .andExpect(jsonPath("$[0].id").value(ACCOUNT_ID.toString()))
-            .andExpect(jsonPath("$[0].name").value("Conta Corrente"))
-            .andExpect(jsonPath("$[1].currency").value("USD"));
+            .andExpect(jsonPath("$.items.length()").value(2))
+            .andExpect(jsonPath("$.items[0].id").value(ACCOUNT_ID.toString()))
+            .andExpect(jsonPath("$.items[0].name").value("Conta Corrente"))
+            .andExpect(jsonPath("$.items[1].currency").value("USD"))
+            .andExpect(jsonPath("$.page").value(0))
+            .andExpect(jsonPath("$.size").value(AccountController.DEFAULT_PAGE_SIZE))
+            .andExpect(jsonPath("$.total").value(2));
   }
 
-  /** Lista vazia é 200 com `[]`, não 404: o recurso é a coleção, e ela existe vazia. */
+  /** Lista vazia é 200 com `items: []`, não 404: o recurso é a coleção, e ela existe vazia. */
   @Test
-  void emptyListIs200() throws Exception {
-    when(queryService.findAll()).thenReturn(List.of());
+  void emptyListIs200WithEmptyItems() throws Exception {
+    when(queryService.findPage(0, AccountController.DEFAULT_PAGE_SIZE))
+            .thenReturn(new AccountPage(List.of(), 0));
 
     mvc.perform(get("/accounts"))
             .andExpect(status().isOk())
-            .andExpect(content().json("[]"));
+            .andExpect(jsonPath("$.items").isArray())
+            .andExpect(jsonPath("$.items.length()").value(0))
+            .andExpect(jsonPath("$.total").value(0));
+  }
+
+  @Test
+  void translatesPageAndSizeIntoAnOffset() throws Exception {
+    when(queryService.findPage(20, 10)).thenReturn(new AccountPage(List.of(), 0));
+
+    mvc.perform(get("/accounts").param("page", "2").param("size", "10"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.page").value(2))
+            .andExpect(jsonPath("$.size").value(10));
+  }
+
+  @Test
+  void rejectsNegativePage() throws Exception {
+    mvc.perform(get("/accounts").param("page", "-1"))
+            .andExpect(status().isBadRequest())
+            .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+            .andExpect(jsonPath("$.title").value("Invalid pagination"));
+  }
+
+  @Test
+  void rejectsSizeAboveTheCeiling() throws Exception {
+    mvc.perform(get("/accounts").param("size", "201"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.title").value("Invalid pagination"));
+  }
+
+  @Test
+  void rejectsZeroSize() throws Exception {
+    mvc.perform(get("/accounts").param("size", "0"))
+            .andExpect(status().isBadRequest());
   }
 
   // ---------- GET /accounts/{id} ----------

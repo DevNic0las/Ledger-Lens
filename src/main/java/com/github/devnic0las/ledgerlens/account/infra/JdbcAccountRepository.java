@@ -1,6 +1,7 @@
 package com.github.devnic0las.ledgerlens.account.infra;
 
 import com.github.devnic0las.ledgerlens.account.domain.Account;
+import com.github.devnic0las.ledgerlens.account.domain.AccountPage;
 import com.github.devnic0las.ledgerlens.account.domain.AccountRepository;
 import com.github.devnic0las.ledgerlens.account.domain.AccountType;
 import com.github.devnic0las.ledgerlens.account.domain.exception.AccountAlreadyExistsException;
@@ -101,6 +102,43 @@ public class JdbcAccountRepository implements AccountRepository {
                     """)
             .query(this::mapAccount)
             .list();
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p><b>Duas queries:</b> a página e o total. O total vem em query separada de propósito —
+   * juntá-lo à página com uma window function faria o {@code COUNT} rodar sobre a tabela
+   * inteira a cada página, e o índice de {@code name, currency} deixaria de ser usado para o
+   * corte. Duas queries baratas são melhores que uma caríssima.
+   *
+   * <p>O {@code ORDER BY name, currency} é o que torna o {@code OFFSET} determinístico: sem
+   * ordenação total, o Postgres poderia devolver linhas em ordem diferente entre chamadas e a
+   * mesma conta apareceria em duas páginas.
+   */
+  @Override
+  public AccountPage findPage(int offset, int limit) {
+    if (offset < 0) {
+      throw new IllegalArgumentException("offset must not be negative, got " + offset);
+    }
+    if (limit <= 0) {
+      throw new IllegalArgumentException("limit must be positive, got " + limit);
+    }
+
+    var accounts = jdbc.sql("""
+                    SELECT id, name, currency, type
+                    FROM account
+                    ORDER BY name, currency
+                    LIMIT :limit OFFSET :offset
+                    """)
+            .param("limit", limit)
+            .param("offset", offset)
+            .query(this::mapAccount)
+            .list();
+
+    long total = jdbc.sql("SELECT count(*) FROM account").query(Long.class).single();
+
+    return new AccountPage(accounts, total);
   }
 
   private Account mapAccount(ResultSet rs, int rowNum) throws SQLException {
