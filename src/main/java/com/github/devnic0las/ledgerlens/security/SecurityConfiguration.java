@@ -36,7 +36,7 @@ import java.util.List;
  * papéis nem persistência de usuário. O valor está registrado nas limitações do README.
  */
 @Configuration
-@EnableConfigurationProperties(RateLimitProperties.class)
+@EnableConfigurationProperties({RateLimitProperties.class, CorsProperties.class})
 class SecurityConfiguration {
 
   @Bean
@@ -80,23 +80,45 @@ class SecurityConfiguration {
                     .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
                     .anyRequest().authenticated())
             // Antes do filtro de autenticação: tentativa com senha errada também paga a cota.
+            //
+            // A ordem em relação ao CORS é o que importa aqui: o CorsFilter do Spring Security
+            // fica no início da cadeia (antes do CsrfFilter), e ancorar o rate limit em
+            // UsernamePasswordAuthenticationFilter coloca-o DEPOIS do CorsFilter. Assim um
+            // 429 sai com Access-Control-Allow-Origin e o navegador entrega o 429 ao app, em
+            // vez de mascará-lo como erro de rede. Ancorar em outro ponto (ex.: antes de
+            // CorsFilter) reintroduziria esse bug — ver SecurityCorsTest.
             .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter.class);
 
     return http.build();
   }
 
   /**
-   * CORS para o front em desenvolvimento. O front usa o proxy do Vite, então em dev a chamada
-   * é same-origin; esta configuração existe para permitir `Authorization` quando o bundle for
-   * servido de outra origem. Não há {@code allowCredentials}: Basic vai no header, não em
-   * cookie, então liberar credenciais só ampliaria a superfície.
+   * CORS com origens explícitas, vindas de {@code ledgerlens.cors.allowed-origins}
+   * ({@code LEDGERLENS_CORS_ALLOWED_ORIGINS}, separadas por vírgula).
+   *
+   * <p><b>Padrão vazio</b>: em produção nenhuma origem é liberada sem configuração explícita.
+   * Nada de {@code "*"} — a API carrega credencial no header, e liberar qualquer origem
+   * permitiria que um site alheio conduzisse chamadas autenticadas do visitante.
+   *
+   * <p><b>{@code allowCredentials} desligado</b>: Basic vai no header {@code Authorization},
+   * não em cookie; liberar credenciais só ampliaria a superfície sem necessidade.
+   *
+   * <p><b>Cabeçalhos expostos</b>: sem {@code Expose-Headers} o JavaScript só lê os headers
+   * "simples". O front precisa de {@code Retry-After} (para dizer quanto esperar no 429) e de
+   * {@code X-RateLimit-Remaining} (para mostrar a cota restante).
    */
   @Bean
-  CorsConfigurationSource corsConfigurationSource() {
+  CorsConfigurationSource corsConfigurationSource(CorsProperties properties) {
     var configuration = new CorsConfiguration();
-    configuration.setAllowedOriginPatterns(List.of("*"));
-    configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+    // setAllowedOrigins (lista explícita), não setAllowedOriginPatterns: padrão é comparar a
+    // origem exata, e não há curinga nenhum.
+    configuration.setAllowedOrigins(properties.allowedOrigins());
+    configuration.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
+    // Idempotency-Key é exigido pelo POST /transactions; sem ele no preflight o navegador
+    // bloqueia a requisição real.
     configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Idempotency-Key"));
+    configuration.setExposedHeaders(List.of("Retry-After", "X-RateLimit-Remaining"));
+    configuration.setAllowCredentials(false);
     configuration.setMaxAge(3600L);
 
     var source = new UrlBasedCorsConfigurationSource();

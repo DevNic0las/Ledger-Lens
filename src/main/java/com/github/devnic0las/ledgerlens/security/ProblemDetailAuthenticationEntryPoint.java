@@ -19,9 +19,14 @@ import java.io.IOException;
  * (inclusive o front) receberia um "erro" que não é {@code ProblemDetail}: o contrato de erro
  * passaria a ter duas formas, uma para erro de negócio e outra para erro de autenticação.
  *
- * <p>Não inclui o {@code WWW-Authenticate} com o motivo da falha e nunca diz se o usuário
- * existe — só "credencial ausente ou inválida" — para não diferenciar username errado de
- * senha errada.
+ * <p><b>Não envia {@code WWW-Authenticate}.</b> Esse header existe para ativar o popup nativo
+ * do navegador, e é exatamente isso que quebra um cliente JavaScript: ao ver o header num
+ * {@code fetch}, o Chrome intercepta a resposta e o app nunca recebe o {@code 401} — login e
+ * sessão expirada deixam de ser tratáveis. A credencial vai no header {@code Authorization},
+ * então o {@code WWW-Authenticate} não acrescenta nada ao contrato.
+ *
+ * <p>Nunca diz se o usuário existe — só "credencial ausente ou inválida" — para não diferenciar
+ * username errado de senha errada.
  */
 @Component
 class ProblemDetailAuthenticationEntryPoint implements AuthenticationEntryPoint {
@@ -41,7 +46,6 @@ class ProblemDetailAuthenticationEntryPoint implements AuthenticationEntryPoint 
 
     response.setStatus(HttpStatus.UNAUTHORIZED.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-    response.setHeader("WWW-Authenticate", "Basic realm=\"ledgerlens\"");
     objectMapper.writeValue(response.getOutputStream(), problem);
   }
 }

@@ -50,6 +50,12 @@ ledgerlens:
     default-per-minute: ${RATE_LIMIT_DEFAULT_PER_MINUTE:60}
     bucket-ttl: ${RATE_LIMIT_BUCKET_TTL:10m}
     max-buckets: ${RATE_LIMIT_MAX_BUCKETS:10000}
+  cors:
+    # Origens autorizadas a chamar a API de um navegador, separadas por vírgula.
+    # VAZIO por padrão: em produção nada é liberado por omissão. A origem não pode ter barra
+    # no final (https://app.pages.dev, não https://app.pages.dev/).
+    # Ex.: LEDGERLENS_CORS_ALLOWED_ORIGINS=https://app.pages.dev,https://app-staging.pages.dev
+    allowed-origins: ${LEDGERLENS_CORS_ALLOWED_ORIGINS:}
 
 logging:
   level:
@@ -78,6 +84,9 @@ ledgerlens:
   demo:
     username: demo
     password: demo
+  cors:
+    # Front de desenvolvimento (Vite). Em prod o padrão continua vazio.
+    allowed-origins: http://localhost:5173
 
 ---
 spring:
@@ -89,6 +98,9 @@ ledgerlens:
     username: demo
     password: demo
   rate-limit:
-    # Em teste o filtro fica desligado por padrão: os 274 testes existentes não devem
+    # Em teste o filtro fica desligado por padrão: os 294 testes existentes não devem
     # depender de cota. O teste de rate limit liga o filtro explicitamente.
     enabled: false
+  cors:
+    # Origem do front de desenvolvimento; o teste de CORS usa esta lista.
+    allowed-origins: http://localhost:5173

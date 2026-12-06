@@ -30,22 +30,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ApiEndToEndTest {
 
   /**
-   * Cliente com Basic auth do usuário de teste (perfil `test`: demo/demo).
-   * A autenticação vai num {@code Authenticator}, não em cada requisição, para que os
-   * testes continuem exercitando o mesmo caminho HTTP de antes — a única mudança é a
-   * credencial que a aplicação passou a exigir.
+   * Credencial do usuário de teste (perfil `test`: demo/demo).
+   *
+   * <p>Vai como header {@code Authorization} em cada requisição, via {@code request(String)},
+   * e não por {@code Authenticator}: o {@code Authenticator} do JDK só reage depois de um 401
+   * <b>com {@code WWW-Authenticate}</b>, e o backend deixou de enviar esse header de propósito
+   * (ele quebra clientes JavaScript no navegador). Sem challenge, o {@code Authenticator} nunca
+   * autenticaria e todos os testes receberiam 401.
    */
   private static final String TEST_USER = "demo";
   private static final String TEST_PASSWORD = "demo";
 
-  private final HttpClient http = HttpClient.newBuilder()
-          .authenticator(new java.net.Authenticator() {
-            @Override
-            protected java.net.PasswordAuthentication getPasswordAuthentication() {
-              return new java.net.PasswordAuthentication(TEST_USER, TEST_PASSWORD.toCharArray());
-            }
-          })
-          .build();
+  private final HttpClient http = HttpClient.newHttpClient();
 
   @LocalServerPort
   int port;
@@ -111,7 +107,7 @@ class ApiEndToEndTest {
 
     assertEquals(422, post(unbalanced, "chave-e2e").statusCode());
 
-    var noHeader = http.send(HttpRequest.newBuilder(uri("/transactions"))
+    var noHeader = http.send(request("/transactions")
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body("Pix", checking, revenue, 100)))
             .build(), HttpResponse.BodyHandlers.ofString());
@@ -159,7 +155,7 @@ class ApiEndToEndTest {
   void createsAccountThroughTheApiAndUsesTheGeneratedId() throws Exception {
     jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
 
-    var created = http.send(HttpRequest.newBuilder(uri("/accounts"))
+    var created = http.send(request("/accounts")
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(
                     "{\"name\":\"Caixa\",\"currency\":\"BRL\",\"type\":\"ASSET\"}"))
@@ -182,7 +178,7 @@ class ApiEndToEndTest {
   @Test
   void duplicateAccountIs409() throws Exception {
     jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
-    var create = HttpRequest.newBuilder(uri("/accounts"))
+    var create = request("/accounts")
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(
                     "{\"name\":\"Caixa\",\"currency\":\"BRL\",\"type\":\"ASSET\"}"))
@@ -195,7 +191,7 @@ class ApiEndToEndTest {
   }
 
   private HttpResponse<String> post(String body, String idempotencyKey) throws Exception {
-    return http.send(HttpRequest.newBuilder(uri("/transactions"))
+    return http.send(request("/transactions")
             .header("Content-Type", "application/json")
             .header("Idempotency-Key", idempotencyKey)
             .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -203,7 +199,18 @@ class ApiEndToEndTest {
   }
 
   private HttpResponse<String> get(String path) throws Exception {
-    return http.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString());
+    return http.send(request(path).GET().build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  /** Builder de requisição já autenticado com o Basic do usuário de teste. */
+  private HttpRequest.Builder request(String path) {
+    return HttpRequest.newBuilder(uri(path))
+            .header("Authorization", basic());
+  }
+
+  private static String basic() {
+    return "Basic " + java.util.Base64.getEncoder()
+            .encodeToString((TEST_USER + ":" + TEST_PASSWORD).getBytes(java.nio.charset.StandardCharsets.UTF_8));
   }
 
   private URI uri(String path) {

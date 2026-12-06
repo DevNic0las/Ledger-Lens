@@ -33,22 +33,18 @@ class ProblemDetailsEndToEndTest {
   private static final String PROBLEM_JSON = "application/problem+json";
 
   /**
-   * Cliente com Basic auth do usuário de teste (perfil `test`: demo/demo).
-   * A autenticação vai num {@code Authenticator}, não em cada requisição, para que os
-   * testes continuem exercitando o mesmo caminho HTTP de antes — a única mudança é a
-   * credencial que a aplicação passou a exigir.
+   * Credencial do usuário de teste (perfil `test`: demo/demo).
+   *
+   * <p>Vai como header {@code Authorization} em cada requisição, via {@code request(String)},
+   * e não por {@code Authenticator}: o {@code Authenticator} do JDK só reage depois de um 401
+   * <b>com {@code WWW-Authenticate}</b>, e o backend deixou de enviar esse header de propósito
+   * (ele quebra clientes JavaScript no navegador). Sem challenge, o {@code Authenticator} nunca
+   * autenticaria e todos os testes receberiam 401.
    */
   private static final String TEST_USER = "demo";
   private static final String TEST_PASSWORD = "demo";
 
-  private final HttpClient http = HttpClient.newBuilder()
-          .authenticator(new java.net.Authenticator() {
-            @Override
-            protected java.net.PasswordAuthentication getPasswordAuthentication() {
-              return new java.net.PasswordAuthentication(TEST_USER, TEST_PASSWORD.toCharArray());
-            }
-          })
-          .build();
+  private final HttpClient http = HttpClient.newHttpClient();
 
   @LocalServerPort
   int port;
@@ -59,7 +55,7 @@ class ProblemDetailsEndToEndTest {
   /** 405: a rota existe, o método não. O Spring responde via {@code ErrorResponse}. */
   @Test
   void methodNotAllowedIsProblemJson() throws Exception {
-    var response = send(HttpRequest.newBuilder(uri("/accounts"))
+    var response = send(request("/accounts")
             .method("DELETE", HttpRequest.BodyPublishers.noBody()));
 
     assertProblem(response, 405);
@@ -68,7 +64,7 @@ class ProblemDetailsEndToEndTest {
   /** 415: corpo enviado como texto onde o endpoint exige JSON. */
   @Test
   void unsupportedMediaTypeIsProblemJson() throws Exception {
-    var response = send(HttpRequest.newBuilder(uri("/accounts"))
+    var response = send(request("/accounts")
             .header("Content-Type", "text/plain")
             .POST(HttpRequest.BodyPublishers.ofString("not json")));
 
@@ -78,7 +74,7 @@ class ProblemDetailsEndToEndTest {
   /** 404 de rota inexistente: sem handler amplo, quem responde é o {@code NoResourceFoundException}. */
   @Test
   void unknownRouteIsProblemJson() throws Exception {
-    var response = send(HttpRequest.newBuilder(uri("/no-such-route")).GET());
+    var response = send(request("/no-such-route").GET());
 
     assertProblem(response, 404);
   }
@@ -88,7 +84,7 @@ class ProblemDetailsEndToEndTest {
   void businessRuleViolationIsProblemJson() throws Exception {
     jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
 
-    var response = send(HttpRequest.newBuilder(uri("/transactions"))
+    var response = send(request("/transactions")
             .header("Content-Type", "application/json")
             .header("Idempotency-Key", "chave-problem")
             .POST(HttpRequest.BodyPublishers.ofString("""
@@ -120,7 +116,7 @@ class ProblemDetailsEndToEndTest {
             .param("id", id)
             .update();
 
-    var response = send(HttpRequest.newBuilder(uri("/accounts/" + id)).GET());
+    var response = send(request("/accounts/" + id).GET());
 
     assertEquals(500, response.statusCode(), response.body());
     var contentType = response.headers().firstValue("Content-Type").orElse("");
@@ -150,6 +146,17 @@ class ProblemDetailsEndToEndTest {
 
   private HttpResponse<String> send(HttpRequest.Builder builder) throws Exception {
     return http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  /** Builder de requisição já autenticado com o Basic do usuário de teste. */
+  private HttpRequest.Builder request(String path) {
+    return HttpRequest.newBuilder(uri(path))
+            .header("Authorization", basic());
+  }
+
+  private static String basic() {
+    return "Basic " + java.util.Base64.getEncoder()
+            .encodeToString((TEST_USER + ":" + TEST_PASSWORD).getBytes(java.nio.charset.StandardCharsets.UTF_8));
   }
 
   private URI uri(String path) {

@@ -81,6 +81,13 @@ class RateLimitFilter extends OncePerRequestFilter {
     if (!properties.enabled()) {
       return true;
     }
+    // Preflight CORS fica fora: o navegador manda um OPTIONS antes de cada requisição que
+    // não é "simples", e cobrar cota por ele puniria o cliente duas vezes pela mesma chamada
+    // (uma no preflight, outra na requisição real). O preflight é resolvido pelo CorsFilter,
+    // que roda antes deste filtro.
+    if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+      return true;
+    }
     // O health check fica fora: um orquestrador precisa saber se o processo está vivo mesmo
     // quando o tráfego estourou a cota, e o health não custa banco nem provedor.
     return "/actuator/health".equals(request.getRequestURI());
