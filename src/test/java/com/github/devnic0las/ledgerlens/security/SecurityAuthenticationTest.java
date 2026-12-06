@@ -95,7 +95,10 @@ class SecurityAuthenticationTest {
     assertTrue(contentTypeIsProblemJson(response), "content-type: " + contentType(response));
     assertTrue(response.body().contains("\"title\""), response.body());
     assertTrue(response.body().contains("\"detail\""), response.body());
-    assertTrue(response.headers().firstValue("WWW-Authenticate").isPresent());
+    // Sem WWW-Authenticate de propósito: com ele, o Chrome intercepta o fetch e o app nunca
+    // recebe o 401 (login e sessão expirada ficam inutilizáveis no navegador).
+    assertTrue(response.headers().firstValue("WWW-Authenticate").isEmpty(),
+            "o 401 não deve trazer WWW-Authenticate");
   }
 
   @Test
