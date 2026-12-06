@@ -120,6 +120,7 @@ O datasource é o único obrigatório se você sair do default. As do sugeridor 
 | `RATE_LIMIT_DEFAULT_PER_MINUTE` | `60` | cota dos demais endpoints, por IP |
 | `RATE_LIMIT_BUCKET_TTL` | `10m` | tempo sem uso até o balde do IP sair do cache |
 | `RATE_LIMIT_MAX_BUCKETS` | `10000` | teto de baldes em memória |
+| `LEDGERLENS_CORS_ALLOWED_ORIGINS` | vazio (nenhuma origem) | origens do front autorizadas a chamar a API, separadas por vírgula |
 | `PORT` | `8080` | porta HTTP (o Render injeta) |
 
 Para ligar o provedor real, exporte as variáveis no ambiente de quem roda a aplicação:
@@ -159,7 +160,10 @@ curl -s -u "$DEMO_USER:$DEMO_PASSWORD" http://localhost:8080/transactions?limit=
 ```
 
 Sem credencial, a resposta é `401` em `application/problem+json` (mesmo formato dos demais
-erros) com `WWW-Authenticate: Basic realm="ledgerlens"`.
+erros) **sem** o header `WWW-Authenticate`. Isso é deliberado: esse header faz o navegador
+abrir o popup nativo de autenticação e, num `fetch`, o Chrome intercepta a resposta — o app
+nunca recebe o `401`, e login e sessão expirada deixam de ser tratáveis em JavaScript. A
+credencial vai no header `Authorization`, então o challenge não acrescenta nada ao contrato.
 
 **Swagger.** `/swagger-ui.html` é público, mas o "Try it out" precisa de login: clique em
 **Authorize** (cadeado), escolha `basicAuth` (ou `basic`), informe `DEMO_USER`/`DEMO_PASSWORD` e
@@ -184,13 +188,35 @@ Spring reescreve a requisição a partir do header e `request.getRemoteAddr()` d
 cliente — sem isso todo mundo cairia no IP do proxy, num balde só. O header **não** é lido na
 mão de propósito: fora desse mecanismo ele é forjável, e o cliente escolheria o próprio balde.
 
+**CORS.** A API só aceita chamadas de navegador das origens configuradas em
+`LEDGERLENS_CORS_ALLOWED_ORIGINS` (propriedade `ledgerlens.cors.allowed-origins`), lista
+separada por vírgula. **O padrão é vazio**: em produção nenhuma origem é liberada sem
+configuração explícita, e não há `*` em lugar nenhum.
+
+```bash
+# uma origem
+LEDGERLENS_CORS_ALLOWED_ORIGINS=https://ledgerlens.pages.dev ./mvnw spring-boot:run
+
+# várias, separadas por vírgula (sem espaço é o mais seguro)
+LEDGERLENS_CORS_ALLOWED_ORIGINS=https://ledgerlens.pages.dev,https://staging.ledgerlens.pages.dev
+```
+
+O valor é a **origem**, não a URL completa: `https://ledgerlens.pages.dev`, **sem barra no
+final**. Com barra o navegador não casa a origem e toda chamada falha no preflight. Os perfis
+`dev` e `test` liberam `http://localhost:5173` (o Vite).
+
+Origens liberadas recebem `Access-Control-Allow-Headers` com `Authorization`,
+`Content-Type` e `Idempotency-Key`, e leem `Retry-After` e `X-RateLimit-Remaining` via
+`Access-Control-Expose-Headers` — sem isso o front não sabe quanto esperar num `429`.
+`allowCredentials` fica desligado (Basic vai no header, não em cookie).
+
 ### Testar (comando executado)
 
 ```bash
 ./mvnw -B verify
 ```
 
-Resultado nesta inspeção: **294 testes, 0 falhas, `BUILD SUCCESS`**.
+Resultado nesta inspeção: **299 testes, 0 falhas, `BUILD SUCCESS`**.
 
 | Classe | Testes | O que prova |
 |--------|-------:|-------------|
