@@ -39,7 +39,23 @@ class TransactionListingEndToEndTest {
   private static final Pattern NEXT_CURSOR =
           Pattern.compile("\"nextCursor\":\"([^\"]+)\"");
 
-  private final HttpClient http = HttpClient.newHttpClient();
+  /**
+   * Cliente com Basic auth do usuário de teste (perfil `test`: demo/demo).
+   * A autenticação vai num {@code Authenticator}, não em cada requisição, para que os
+   * testes continuem exercitando o mesmo caminho HTTP de antes — a única mudança é a
+   * credencial que a aplicação passou a exigir.
+   */
+  private static final String TEST_USER = "demo";
+  private static final String TEST_PASSWORD = "demo";
+
+  private final HttpClient http = HttpClient.newBuilder()
+          .authenticator(new java.net.Authenticator() {
+            @Override
+            protected java.net.PasswordAuthentication getPasswordAuthentication() {
+              return new java.net.PasswordAuthentication(TEST_USER, TEST_PASSWORD.toCharArray());
+            }
+          })
+          .build();
 
   @LocalServerPort
   int port;

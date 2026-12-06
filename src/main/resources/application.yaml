@@ -37,6 +37,19 @@ ledgerlens:
     # Caminho do endpoint de chat. O default do dialeto OpenAI está no código; a Hive usa
     # /api/v3/chat/completions.
     path: ${LEDGERLENS_SUGGESTER_PATH:}
+  # --- Segurança da demo -----------------------------------------------------------
+  # HTTP Basic, sem sessão. As credenciais vêm do ambiente e NÃO têm default: ausentes, a
+  # aplicação falha na subida com mensagem clara (DemoCredentials). Perfis dev/test definem
+  # demo/demo, que é óbvio de propósito — credencial fixa só vale onde não há dado real.
+  demo:
+    username: ${DEMO_USER:}
+    password: ${DEMO_PASSWORD:}
+  rate-limit:
+    enabled: true
+    suggest-account-per-minute: ${RATE_LIMIT_SUGGEST_PER_MINUTE:5}
+    default-per-minute: ${RATE_LIMIT_DEFAULT_PER_MINUTE:60}
+    bucket-ttl: ${RATE_LIMIT_BUCKET_TTL:10m}
+    max-buckets: ${RATE_LIMIT_MAX_BUCKETS:10000}
 
 logging:
   level:
@@ -47,3 +60,35 @@ logging:
     org.springframework.web: INFO
     org.springframework.security: INFO
 
+server:
+  # O Render termina TLS num proxy e encaminha X-Forwarded-For. Com "framework", o Spring
+  # reescreve a requisição a partir desse header (ForwardedHeaderFilter) e getRemoteAddr()
+  # passa a devolver o IP do cliente — o rate limit não pode agrupar todo mundo no IP do
+  # proxy. Ler X-Forwarded-For na mão seria inseguro: o cliente forja o header e escolhe o
+  # próprio balde.
+  forward-headers-strategy: framework
+  port: ${PORT:8080}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: dev
+ledgerlens:
+  demo:
+    username: demo
+    password: demo
+
+---
+spring:
+  config:
+    activate:
+      on-profile: test
+ledgerlens:
+  demo:
+    username: demo
+    password: demo
+  rate-limit:
+    # Em teste o filtro fica desligado por padrão: os 274 testes existentes não devem
+    # depender de cota. O teste de rate limit liga o filtro explicitamente.
+    enabled: false
