@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  fetchAccountPage,
-  fetchTransactions,
-  ApiError,
-  type Account,
-  type Transaction,
-} from '@/api';
+import { fetchAccountPage, fetchTransactions } from '@/api';
+import { ApiError } from '@/errors';
+import type { Account, Transaction } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
