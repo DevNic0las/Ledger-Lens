@@ -1556,8 +1556,8 @@ dia (247); a contagem corrente é a desta seção.
 ## Resultado do build
 
 > **Histórico — número da inspeção de 04/12/2026, não o estado atual.** A contagem corrente do
-> projeto é **274 testes, 0 falhas**, na inspeção de 03/12 (3) logo acima. As duas seções
-> convivem porque este documento não reescreve o passado; o número que vale hoje é o de 274.
+> projeto é **294 testes, 0 falhas**, após a entrada de segurança e rate limit (20 testes novos).
+> As seções antigas convivem porque este documento não reescreve o passado.
 
 ```
 $ ./mvnw clean verify
