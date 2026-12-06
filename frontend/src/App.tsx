@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { AccountsCard } from '@/screens/AccountsCard';
+import { LoginScreen } from '@/screens/LoginScreen';
 import { SuggestionCard } from '@/screens/SuggestionCard';
 import { TransactionsCard } from '@/screens/TransactionsCard';
 import { Button } from '@/components/ui/button';
+import { useSession } from '@/state/session';
 
 type Tab = 'sugestao' | 'contas' | 'extrato';
 
@@ -13,8 +15,13 @@ const TABS: Array<{ id: Tab; label: string }> = [
 ];
 
 export default function App() {
+  const { session, signIn, signOut } = useSession();
   const [tab, setTab] = useState<Tab>('sugestao');
   const [retryToken, setRetryToken] = useState(0);
+
+  if (session === 'logged-out') {
+    return <LoginScreen onLoggedIn={signIn} />;
+  }
 
   const retryAll = () => setRetryToken((token) => token + 1);
 
@@ -22,9 +29,14 @@ export default function App() {
     <main className="mx-auto max-w-3xl px-4 py-8">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold">LedgerLens</h1>
-        <Button variant="ghost" size="sm" onClick={retryAll}>
-          Recarregar
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="ghost" size="sm" onClick={retryAll}>
+            Recarregar
+          </Button>
+          <Button variant="outline" size="sm" onClick={signOut}>
+            Sair
+          </Button>
+        </div>
       </div>
 
       <div role="tablist" aria-label="Seções" className="mb-4 flex gap-1">

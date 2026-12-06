@@ -15,7 +15,19 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/accounts': 'http://localhost:8080',
+      '/accounts': {
+        target: 'http://localhost:8080',
+        // O 401 do backend traz "WWW-Authenticate: Basic", e o Chrome reage a esse header
+        // abrindo o popup nativo de autenticação em vez de entregar a resposta ao fetch —
+        // o app nunca vê o 401 e não consegue tratar login/sessão expirada. Sem o header,
+        // o 401 chega como JSON e o app decide (tela de login, mensagem de erro). O header
+        // só serve para o prompt nativo do navegador, que esta demo não usa.
+        configure: (proxy) => {
+          proxy.on('proxyRes', (proxyRes) => {
+            delete proxyRes.headers['www-authenticate'];
+          });
+        },
+      },
       '/transactions': 'http://localhost:8080',
     },
   },

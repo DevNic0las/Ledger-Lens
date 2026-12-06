@@ -1,71 +1,50 @@
+import type { Account, AccountPage, TransactionPage } from './types';
+import { ApiError, type Problem } from './errors';
+
 /**
- * Cliente HTTP do LedgerLens. Sem biblioteca: fetch é suficiente.
- * Em dev o Vite encaminha /accounts e /transactions para localhost:8080 (vite.config.ts),
- * então a chamada é relativa à própria origem e não depende de CORS no backend.
- *
- * Contrato (branch feat/transactions-filter-by-account do backend):
- * - GET /accounts?page&size → {items, page, size, total} (OFFSET; size default 50, teto 200)
- * - GET /transactions?cursor&limit&accountId → {items, nextCursor?} (keyset; nextCursor é
- *   omitido do JSON quando não há mais páginas; limit default 25, teto 100)
- * - POST /transactions/suggest-account → {accountId?, confidence} (accountId omitido sem sugestão)
- * - Erros 4xx/5xx vêm em RFC 9457 (application/problem+json)
- * - Dinheiro é long de centavos; formatação acontece só na exibição (lib/format.ts)
+ * URL base da API, vinda de variável de ambiente do build (VITE_API_URL).
+ * Vazia em dev: o proxy do Vite encaminha /accounts e /transactions para o backend.
+ * Em produção (Render), aponte para a URL pública da API.
  */
+const API_URL: string = import.meta.env.VITE_API_URL ?? '';
 
-export type Account = {
-  id: string;
-  name: string;
-  currency: string;
-  type: string;
-};
+export type Credentials = { username: string; password: string };
 
-export type AccountPage = {
-  items: Account[];
-  page: number;
-  size: number;
-  total: number;
-};
+let currentCredentials: Credentials | null = null;
+let onUnauthorized: (() => void) | null = null;
 
-export type Direction = 'DEBIT' | 'CREDIT';
+/**
+ * Registra as credenciais da sessão, em memória só: nenhum localStorage, sessionStorage
+ * ou cookie. Recarregar a aba volta ao login — é o comportamento contratado, não um bug.
+ */
+export function setCredentials(credentials: Credentials): void {
+  currentCredentials = credentials;
+}
 
-export type Entry = {
-  id: string;
-  accountId: string;
-  direction: Direction;
-  amountCents: number;
-};
+/** Descarta as credenciais (logout ou 401 no meio da sessão). */
+export function clearCredentials(): void {
+  currentCredentials = null;
+}
 
-export type Transaction = {
-  id: string;
-  occurredAt: string;
-  description: string;
-  entries: Entry[];
-};
+export function hasCredentials(): boolean {
+  return currentCredentials !== null;
+}
 
-export type TransactionPage = {
-  items: Transaction[];
-  nextCursor: string | null;
-};
+/** Callback executado em qualquer 401 depois do login: desloga a sessão. */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorized = handler;
+}
 
-/** RFC 9457 (application/problem+json). */
-export type Problem = {
-  type?: string;
-  title?: string;
-  status?: number;
-  detail?: string;
-};
-
-export class ApiError extends Error {
-  readonly status: number;
-  readonly problem: Problem | null;
-
-  constructor(status: number, problem: Problem | null) {
-    const detail = problem?.detail ? `: ${problem.detail}` : '';
-    super(problem?.title ?? `O backend respondeu ${status}${detail}`);
-    this.name = 'ApiError';
-    this.status = status;
-    this.problem = problem;
+function authorizationHeader(): Record<string, string> {
+  if (currentCredentials === null) {
+    return {};
   }
+  const encoded = btoa(`${currentCredentials.username}:${currentCredentials.password}`);
+  return { Authorization: `Basic ${encoded}` };
+}
+
+function url(path: string): string {
+  return `${API_URL}${path}`;
 }
 
 async function parseProblem(response: Response): Promise<Problem | null> {
@@ -85,12 +64,23 @@ async function parseProblem(response: Response): Promise<Problem | null> {
   }
 }
 
-/** Lança ApiError com o problem+json lido quando a resposta não é 2xx. */
 async function assertOk(response: Response): Promise<void> {
   if (response.ok) {
     return;
   }
+  if (response.status === 401 && currentCredentials !== null && onUnauthorized !== null) {
+    onUnauthorized();
+  }
   throw new ApiError(response.status, await parseProblem(response));
+}
+
+/** Retry-After do 429 (rate limit), em segundos. */
+export function retryAfterOf(error: unknown): number | null {
+  if (error instanceof ApiError && error.status === 429 && error.problem !== null) {
+    const seconds = (error.problem as Problem & { retryAfterSeconds?: unknown }).retryAfterSeconds;
+    return typeof seconds === 'number' ? seconds : null;
+  }
+  return null;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -124,9 +114,27 @@ function toAccount(value: unknown): Account | null {
   };
 }
 
+/**
+ * Valida o login: endpoint protegido e leve (`GET /accounts` com página de 1). 200 entra;
+ * 401 é credencial errada; 429 é rate limit (a mensagem usa o Retry-After).
+ *
+ * <p>O header `WWW-Authenticate` do 401 é removido pelo proxy do Vite (vite.config.ts):
+ * com ele, o Chrome abre o popup nativo de autenticação e o `fetch` nunca entrega o 401
+ * ao app. Sem ele, o app recebe o 401 e mostra "Usuário ou senha inválidos".
+ */
+export async function login(credentials: Credentials): Promise<void> {
+  const encoded = btoa(`${credentials.username}:${credentials.password}`);
+  const response = await fetch(url('/accounts?page=0&size=1'), {
+    headers: { Authorization: `Basic ${encoded}` },
+  });
+  await assertOk(response);
+}
+
 /** GET /accounts?page&size — paginação OFFSET. Fora da faixa o backend responde 400. */
 export async function fetchAccountPage(page: number, size: number): Promise<AccountPage> {
-  const response = await fetch(`/accounts?page=${page}&size=${size}`);
+  const response = await fetch(url(`/accounts?page=${page}&size=${size}`), {
+    headers: authorizationHeader(),
+  });
   await assertOk(response);
   const body: unknown = await readJson(response);
   if (!isRecord(body) || !Array.isArray(body.items)) {
@@ -141,11 +149,11 @@ export async function fetchAccountPage(page: number, size: number): Promise<Acco
   };
 }
 
-function toDirection(value: unknown): Direction | null {
+function toDirection(value: unknown): 'DEBIT' | 'CREDIT' | null {
   return value === 'DEBIT' || value === 'CREDIT' ? value : null;
 }
 
-function toEntry(value: unknown): Entry | null {
+function toEntry(value: unknown): { id: string; accountId: string; direction: 'DEBIT' | 'CREDIT'; amountCents: number } | null {
   if (!isRecord(value) || !isUuid(value.accountId) || typeof value.amountCents !== 'number') {
     return null;
   }
@@ -156,11 +164,11 @@ function toEntry(value: unknown): Entry | null {
   return { id: value.id, accountId: value.accountId, direction, amountCents: value.amountCents };
 }
 
-function toTransaction(value: unknown): Transaction | null {
+function toTransaction(value: unknown): TransactionPage['items'][number] | null {
   if (!isRecord(value) || !isUuid(value.id) || typeof value.occurredAt !== 'string' || !Array.isArray(value.entries)) {
     return null;
   }
-  const entries = value.entries.map(toEntry).filter((entry): entry is Entry => entry !== null);
+  const entries = value.entries.map(toEntry).filter((entry): entry is NonNullable<ReturnType<typeof toEntry>> => entry !== null);
   return {
     id: value.id,
     occurredAt: value.occurredAt,
@@ -189,20 +197,22 @@ export async function fetchTransactions(options: {
     params.set('accountId', options.accountId);
   }
   const query = params.size > 0 ? `?${params.toString()}` : '';
-  const response = await fetch(`/transactions${query}`);
+  const response = await fetch(url(`/transactions${query}`), {
+    headers: authorizationHeader(),
+  });
   await assertOk(response);
   const body: unknown = await readJson(response);
   if (!isRecord(body) || !Array.isArray(body.items)) {
     throw new Error('GET /transactions não devolveu o envelope esperado');
   }
-  const items = body.items.map(toTransaction).filter((tx): tx is Transaction => tx !== null);
+  const items = body.items.map(toTransaction).filter((tx): tx is NonNullable<ReturnType<typeof toTransaction>> => tx !== null);
   const nextCursor = typeof body.nextCursor === 'string' && body.nextCursor.length > 0 ? body.nextCursor : null;
   return { items, nextCursor };
 }
 
 /**
  * POST /transactions/suggest-account. Nunca grava. Erro de rede e 4xx/5xx são
- * resultados esperados da tela (a tela decide o que mostrar).
+ * resultados esperados da tela.
  */
 export type SuggestionOutcome =
   | { kind: 'ok'; accountId: string | null; confidence: number }
@@ -212,9 +222,9 @@ export type SuggestionOutcome =
 export async function suggestAccount(description: string): Promise<SuggestionOutcome> {
   let response: Response;
   try {
-    response = await fetch('/transactions/suggest-account', {
+    response = await fetch(url('/transactions/suggest-account'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authorizationHeader() },
       body: JSON.stringify({ description }),
     });
   } catch {

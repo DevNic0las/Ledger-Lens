@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { fetchAccountPage, ApiError, type AccountPage } from '@/api';
+import { fetchAccountPage } from '@/api';
+import { ApiError } from '@/errors';
+import type { AccountPage } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
