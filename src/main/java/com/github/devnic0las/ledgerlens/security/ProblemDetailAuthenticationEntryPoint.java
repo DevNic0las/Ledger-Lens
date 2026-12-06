@@ -1,0 +1,47 @@
+package com.github.devnic0las.ledgerlens.security;
+
+import tools.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+
+/**
+ * {@code 401} em {@code application/problem+json}, no mesmo formato dos demais erros.
+ *
+ * <p>Sem isto, o Spring Security responde {@code 401} com corpo vazio e o cliente da API
+ * (inclusive o front) receberia um "erro" que não é {@code ProblemDetail}: o contrato de erro
+ * passaria a ter duas formas, uma para erro de negócio e outra para erro de autenticação.
+ *
+ * <p>Não inclui o {@code WWW-Authenticate} com o motivo da falha e nunca diz se o usuário
+ * existe — só "credencial ausente ou inválida" — para não diferenciar username errado de
+ * senha errada.
+ */
+@Component
+class ProblemDetailAuthenticationEntryPoint implements AuthenticationEntryPoint {
+
+  private final ObjectMapper objectMapper;
+
+  ProblemDetailAuthenticationEntryPoint(ObjectMapper objectMapper) {
+    this.objectMapper = objectMapper;
+  }
+
+  @Override
+  public void commence(HttpServletRequest request, HttpServletResponse response,
+                       AuthenticationException authException) throws IOException {
+    var problem = ProblemDetail.forStatusAndDetail(HttpStatus.UNAUTHORIZED,
+            "Authentication is required to access this resource");
+    problem.setTitle("Unauthorized");
+
+    response.setStatus(HttpStatus.UNAUTHORIZED.value());
+    response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    response.setHeader("WWW-Authenticate", "Basic realm=\"ledgerlens\"");
+    objectMapper.writeValue(response.getOutputStream(), problem);
+  }
+}

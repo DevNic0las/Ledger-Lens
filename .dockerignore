@@ -1,0 +1,27 @@
+# Contexto do build da imagem: só o necessário para compilar o backend.
+# Manter isto pequeno é o que evita mandar 1,5 GB de `.git` e `node_modules` para o daemon.
+
+# Saída de build
+target/
+
+# Versionamento e ambiente local
+.git
+.gitignore
+.gitattributes
+
+# Frontend: tem Dockerfile e ciclo próprios; não entra na imagem do backend
+frontend
+node_modules
+
+# Ferramentas locais que não fazem parte do projeto
+.serena
+.dsh_tmp_scorm
+.idea
+.vscode
+
+# Documentação: não é necessária para gerar o jar
+docs
+
+# Testes não entram no build da imagem (`-DskipTests`), mas o contexto ainda os copiaria.
+# Mantidos de fora para o `COPY src/` ficar menor — o package não os precisa.
+# (A suíte roda no CI, não aqui.)

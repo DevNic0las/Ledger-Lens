@@ -57,9 +57,14 @@ enquanto você mexe nele.
 # 1) banco no ar, esperando aceitar conexão (o healthcheck evita corrida com o Flyway)
 docker compose up -d --wait
 
-# 2) suba a aplicação; o Flyway aplica V1 e V2 no boot
-./mvnw spring-boot:run
+# 2) suba a aplicação; o Flyway aplica as migrations no boot.
+# Fora dos perfis dev/test a credencial NUNCA tem default: o passo 2 falha sem ela.
+DEMO_USER=demo DEMO_PASSWORD=demo ./mvnw spring-boot:run
 ```
+
+> Alternativa para desenvolvimento: `SPRING_PROFILES_ACTIVE=dev ./mvnw spring-boot:run` usa
+> `demo`/`demo` automaticamente. Em produção e no Render, defina `DEMO_USER` e `DEMO_PASSWORD`
+> explicitamente — ver [Segurança da demo](#segurança-da-demo).
 
 O compose publica em `localhost:5432`, que é o default do `application.yaml`. Banco, usuário e
 senha são `ll`, `postgres` e `pw` nos dois — é um banco descartável de desenvolvimento.
@@ -79,6 +84,23 @@ de propósito, para não rodar em produção nem nos testes.
 
 A aplicação sobe em `http://localhost:8080`.
 
+### Imagem Docker
+
+O `Dockerfile` é multi-stage: compila com JDK 25 e roda num JRE 25 slim, como usuário não-root,
+copiando só o jar. A imagem final fica em torno de **145 MB**.
+
+```bash
+docker build -t ledgerlens .
+docker run -p 8080:8080 \
+  -e DEMO_USER=demo -e DEMO_PASSWORD=demo \
+  -e SPRING_DATASOURCE_URL=jdbc:postgresql://host:5432/ll \
+  ledgerlens
+```
+
+`JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=70` já vem definido na imagem (container pequeno), a
+porta vem de `PORT` (padrão 8080) e **nenhum segredo é copiado para a imagem** — as credenciais
+entram só por ambiente, em runtime.
+
 ### Variáveis de ambiente
 
 O datasource é o único obrigatório se você sair do default. As do sugeridor são opcionais:
@@ -93,6 +115,12 @@ O datasource é o único obrigatório se você sair do default. As do sugeridor 
 | `LEDGERLENS_SUGGESTER_PATH` | `/v1/chat/completions` | caminho do chat; a Hive usa `/api/v3/chat/completions` |
 | `LEDGERLENS_SUGGESTER_TIMEOUT_MS` | `10000` | tempo máximo da chamada; estourar é `502`, não `500` |
 | `LEDGERLENS_SUGGESTER_MAX_CANDIDATES` | `30` | quantas contas vão no prompt |
+| `DEMO_USER` / `DEMO_PASSWORD` | **sem default** | usuário único do HTTP Basic; ausentes, a aplicação **não sobe** |
+| `RATE_LIMIT_SUGGEST_PER_MINUTE` | `5` | cota de `POST /transactions/suggest-account`, por IP |
+| `RATE_LIMIT_DEFAULT_PER_MINUTE` | `60` | cota dos demais endpoints, por IP |
+| `RATE_LIMIT_BUCKET_TTL` | `10m` | tempo sem uso até o balde do IP sair do cache |
+| `RATE_LIMIT_MAX_BUCKETS` | `10000` | teto de baldes em memória |
+| `PORT` | `8080` | porta HTTP (o Render injeta) |
 
 Para ligar o provedor real, exporte as variáveis no ambiente de quem roda a aplicação:
 
@@ -111,13 +139,58 @@ LEDGERLENS_SUGGESTER_PATH=/api/v3/chat/completions \
 O adaptador HTTP foi exercitado à mão contra a API da Hive em 03/12/2026; o resultado e o que
 ele **não** prova estão na inspeção de 03/12 em [`docs/STATUS.md`](docs/STATUS.md).
 
+### Segurança da demo
+
+A API exige **HTTP Basic** em tudo, exceto `/actuator/health`, `/swagger-ui/**` e
+`/v3/api-docs/**`. É uma demo: existe **um único usuário em memória**, sem cadastro, papéis,
+escopo por cliente nem revogação.
+
+**Credenciais.** Vêm sempre do ambiente, `DEMO_USER` e `DEMO_PASSWORD`, e **não têm default**:
+sem elas a aplicação falha na subida com mensagem clara, em vez de subir com credencial
+previsível. Nos perfis `dev` e `test` o valor é fixo e óbvio: `demo`/`demo`.
+
+```bash
+# subir com credencial própria
+DEMO_USER=alice DEMO_PASSWORD='uma-senha-longa' ./mvnw spring-boot:run
+
+# chamar a API
+curl -s -u demo:demo http://localhost:8080/accounts
+curl -s -u "$DEMO_USER:$DEMO_PASSWORD" http://localhost:8080/transactions?limit=5
+```
+
+Sem credencial, a resposta é `401` em `application/problem+json` (mesmo formato dos demais
+erros) com `WWW-Authenticate: Basic realm="ledgerlens"`.
+
+**Swagger.** `/swagger-ui.html` é público, mas o "Try it out" precisa de login: clique em
+**Authorize** (cadeado), escolha `basicAuth` (ou `basic`), informe `DEMO_USER`/`DEMO_PASSWORD` e
+confirme. O springdoc passa a enviar `Authorization: Basic ...` em cada chamada.
+
+**Rate limit por IP**, aplicado **antes da autenticação** (tentativa com senha errada também
+paga a cota), em memória, com buckets do Bucket4j guardados num cache Caffeine que expira
+baldes sem uso em 10 minutos e tem teto de 10.000:
+
+| Categoria | Cota | Escopo |
+|---|---|---|
+| `POST /transactions/suggest-account` | 5 / min | por IP |
+| demais endpoints | 60 / min | por IP |
+| `/actuator/health` | sem limite | — |
+
+Ao estourar, a resposta é `429` em `problem+json` com o header `Retry-After` em segundos. As
+duas categorias têm baldes independentes: gastar o extrato não consome a cota de sugestão.
+
+**IP real atrás do proxy.** `application.yaml` liga `server.forward-headers-strategy: framework`
+porque o Render termina TLS num proxy e encaminha `X-Forwarded-For`. Com essa configuração o
+Spring reescreve a requisição a partir do header e `request.getRemoteAddr()` devolve o IP do
+cliente — sem isso todo mundo cairia no IP do proxy, num balde só. O header **não** é lido na
+mão de propósito: fora desse mecanismo ele é forjável, e o cliente escolheria o próprio balde.
+
 ### Testar (comando executado)
 
 ```bash
 ./mvnw -B verify
 ```
 
-Resultado nesta inspeção: **210 testes, 0 falhas, `BUILD SUCCESS`**.
+Resultado nesta inspeção: **294 testes, 0 falhas, `BUILD SUCCESS`**.
 
 | Classe | Testes | O que prova |
 |--------|-------:|-------------|
@@ -139,8 +212,16 @@ Resultado nesta inspeção: **210 testes, 0 falhas, `BUILD SUCCESS`**.
 | `AccountSuggestionControllerTest` | 10 | `POST /transactions/suggest-account`: 200 com sugestão, 200 vazio, 400 (branco, ausente, 201 caracteres, JSON torto), 502 sem vazar interno |
 | `AccountSuggestionEndToEndTest` | 6 | Servidor + Postgres reais; conta sugerida existe no banco, o corte de candidatas vale na borda e a contagem das 3 tabelas não muda |
 | `TransactionControllerTest` | 9 | Tradução de exceção para 201/200/409/422/400 |
-| `AccountControllerTest` | 13 | `POST /accounts` (201/409/400), `GET /accounts` (200), `GET /accounts/{id}` (200/404/400), `GET /accounts/{id}/balance` (200/404/400) |
+| `AccountControllerTest` | 17 | `POST /accounts` (201/409/400), `GET /accounts` (200), `GET /accounts/{id}` (200/404/400), `GET /accounts/{id}/balance` (200/404/400) |
 | `ApiEndToEndTest` | 8 | Servidor + Postgres reais: criação e leitura de conta seguindo o `Location`, `500` sem detalhe interno, idempotência, 409, 422, 400, 404 |
+| `TransactionListingIndexTest` | 3 | O índice `(occurred_at DESC, id DESC)` existe e o planner o usa no keyset |
+| `EntryOccurredAtTest` | 4 | `entry.occurred_at` sincronizado pelo banco; valor divergente é corrigido |
+| `JdbcLedgerRepositoryAccountListingTest` | 8 | Extrato por conta: filtro, dedup de transferência interna, keyset, página não trunca |
+| `JdbcLedgerRepositoryListingTest` | 7 | Extrato: ordem, desempate por id, paginação sem repetir/pular, inserção concorrente |
+| `JdbcLedgerRepositoryQueryCountTest` | 2 | Página cheia custa 2 queries, não 1+N (medido no datasource) |
+| `JdbcAccountRepositoryPaginationTest` | 4 | `OFFSET` de contas: total, página além do fim, ordem total |
+| `TransactionListingControllerTest` | 17 | `GET /transactions`: default, cursor opaco, `limit`, `400` |
+| `TransactionListingEndToEndTest` | 9 | Extrato e envelope de contas pela borda HTTP real |
 | `ProblemDetailsEndToEndTest` | 5 | 405/415/406/rota inexistente em `problem+json`; `500` no formato legado e sem vazar interno |
 | `SuggestionHoldsNoTransactionTest` | 2 | Leitura das candidatas dentro da transação; chamada ao provedor fora dela |
 | `CreateAccountCommandTest` | 4 | Id gerado no servidor, campos obrigatórios, formato delegado ao domínio |
@@ -155,10 +236,11 @@ Endpoints da etapa 4:
 | Endpoint | Respostas |
 |----------|-----------|
 | `POST /accounts` | `201` criada (devolve o `id` gerado e `Location: /accounts/{id}`) · `409` já existe `(name, currency)` · `400` corpo inválido (campo ausente, moeda fora de `[A-Z]{3}`, `type` desconhecido) |
-| `GET /accounts` | `200` com a lista de contas, ordenada por `name` e `currency` · lista vazia é `[]` com `200`, não `404` |
+| `GET /accounts` | `200` com envelope `{items, page, size, total}`, ordenado por `name` e `currency` · lista vazia é `{"items":[],"total":0}` com `200`, não `404` · `400` para `page`/`size` fora da faixa |
 | `GET /accounts/{id}` | `200` com a conta · `404` conta inexistente · `400` id que não é UUID |
 | `GET /accounts/{id}/balance` | `200` com `balanceCents` · `404` conta inexistente · `400` id que não é UUID |
 | `POST /transactions` | `201` gravado · `200` duplicata (devolve a original) · `409` chave com conteúdo diferente · `422` regra violada (desbalanceada, conta inexistente, valor ≤ 0) · `400` pedido malformado ou sem `Idempotency-Key` |
+| `GET /transactions` | `200` com `{items, nextCursor}` paginado por keyset · `?accountId=` filtra o extrato de uma conta · `400` para `limit` fora de `[1,100]` ou `cursor` inválido · `404` para `accountId` inexistente |
 | `GET /actuator/health` | `200 {"status":"UP"}` |
 | `GET /v3/api-docs` | `200`, agora com os paths reais |
 | qualquer endpoint | `500` erro inesperado (bug, estado impossível) · corpo sem detalhe interno: sem stack trace, sem nome de exceção, sem mensagem de código |
@@ -198,28 +280,31 @@ transação e saldo.
 
 ```bash
 B=http://localhost:8080
+# Credencial da demo (Basic). Em dev/test o padrão é demo/demo; fora deles, o que
+# estiver em DEMO_USER/DEMO_PASSWORD.
+AUTH="${DEMO_USER:-demo}:${DEMO_PASSWORD:-demo}"
 
 # 1) lista vazia -> 200 [] (a coleção existe, só não tem elemento)
-curl -s -w '\nHTTP=%{http_code}\n' $B/accounts
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' $B/accounts
 
 # 2) cria a conta de débito -> 201 e Location: /accounts/{id}
-curl -s -i -X POST $B/accounts -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -i -X POST $B/accounts -H 'Content-Type: application/json' \
   -d '{"name":"Conta Corrente","currency":"BRL","type":"ASSET"}'
 
 # 3) cria a conta de crédito -> 201
-curl -s -i -X POST $B/accounts -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -i -X POST $B/accounts -H 'Content-Type: application/json' \
   -d '{"name":"Conta Receita","currency":"BRL","type":"REVENUE"}'
 
 # 4) mesmo (name, currency) -> 409 vindo da constraint
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/accounts -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/accounts -H 'Content-Type: application/json' \
   -d '{"name":"Conta Corrente","currency":"BRL","type":"ASSET"}'
 
 # 5) campo obrigatório ausente -> 400, sem tocar no banco
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/accounts -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/accounts -H 'Content-Type: application/json' \
   -d '{"currency":"BRL","type":"ASSET"}'
 
 # 6) moeda fora do ISO 4217 -> 400
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/accounts -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/accounts -H 'Content-Type: application/json' \
   -d '{"name":"Caixa","currency":"BITCOIN","type":"ASSET"}'
 ```
 
@@ -229,73 +314,95 @@ Guarde os ids devolvidos nos passos 2 e 3 e siga:
 CHK_ID=<id devolvido no passo 2>
 REV_ID=<id devolvido no passo 3>
 
-# 7) leitura da coleção -> 200 com as duas contas
-curl -s -w '\nHTTP=%{http_code}\n' $B/accounts
+# 7) leitura da coleção -> 200 com envelope {items, page, size, total}
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' $B/accounts
+
+# 7b) paginado: page é 0-based e size tem teto de 200
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' "$B/accounts?page=0&size=1"
 
 # 8) leitura individual -> 200
-curl -s -w '\nHTTP=%{http_code}\n' $B/accounts/$CHK_ID
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' $B/accounts/$CHK_ID
 
 # 9) id inexistente -> 404
-curl -s -w '\nHTTP=%{http_code}\n' $B/accounts/99999999-9999-9999-9999-999999999999
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' $B/accounts/99999999-9999-9999-9999-999999999999
 
 TX="{\"description\":\"Pix\",\"entries\":[{\"accountId\":\"$CHK_ID\",\"direction\":\"DEBIT\",\"amountCents\":10000},{\"accountId\":\"$REV_ID\",\"direction\":\"CREDIT\",\"amountCents\":10000}]}"
 
 # 10) posta a transação -> 201
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: e2e-1' -d "$TX"
 
 # 11) repete a mesma chave e o mesmo conteúdo -> 200 com o MESMO id
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: e2e-1' -d "$TX"
 
 # 12) mesma chave, descrição diferente -> 409
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: e2e-1' -d "${TX/Pix/Pix outra}"
 
 # 13) desbalanceada -> 422
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: e2e-2' \
   -d "{\"description\":\"Torta\",\"entries\":[{\"accountId\":\"$CHK_ID\",\"direction\":\"DEBIT\",\"amountCents\":500},{\"accountId\":\"$REV_ID\",\"direction\":\"CREDIT\",\"amountCents\":400}]}"
 
 # 14) conta inexistente -> 422 com a lista de ids que faltaram
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: e2e-3' \
   -d "{\"description\":\"Fantasma\",\"entries\":[{\"accountId\":\"$CHK_ID\",\"direction\":\"DEBIT\",\"amountCents\":100},{\"accountId\":\"99999999-9999-9999-9999-999999999999\",\"direction\":\"CREDIT\",\"amountCents\":100}]}"
 
 # 15) sem Idempotency-Key -> 400
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' -d "$TX"
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions -H 'Content-Type: application/json' -d "$TX"
 
 # 16) saldo da conta de débito -> 200 com 10000 centavos
-curl -s -w '\nHTTP=%{http_code}\n' $B/accounts/$CHK_ID/balance
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' $B/accounts/$CHK_ID/balance
 
 # 17) saldo da conta de crédito -> 200 com 10000 centavos
-curl -s -w '\nHTTP=%{http_code}\n' $B/accounts/$REV_ID/balance
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' $B/accounts/$REV_ID/balance
 
 # 18) saldo de conta inexistente -> 404
-curl -s -w '\nHTTP=%{http_code}\n' $B/accounts/99999999-9999-9999-9999-999999999999/balance
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' $B/accounts/99999999-9999-9999-9999-999999999999/balance
 
 # 19) sugere a conta pela descrição -> 200 com accountId e confidence
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
   -H 'Content-Type: application/json' -d '{"description":"Conta Corrente"}'
 
 # 20) descrição sem casamento -> 200 com confidence 0.0 e SEM accountId
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
   -H 'Content-Type: application/json' -d '{"description":"Combustível do carro"}'
 
 # 21) descrição em branco -> 400
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
   -H 'Content-Type: application/json' -d '{"description":"   "}'
 
 # 22) descrição com 201 caracteres -> 400
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
   -H 'Content-Type: application/json' -d "{\"description\":\"$(printf 'a%.0s' {1..201})\"}"
+
+# 23) extrato, primeira página -> 200 com items e, se houver mais, nextCursor
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' "$B/transactions?limit=2"
+
+# 23b) extrato de uma conta só; conta inexistente -> 404
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' "$B/transactions?accountId=$CHK_ID&limit=2"
+
+# 24) próxima página: devolva o nextCursor recebido no parâmetro cursor
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' "$B/transactions?limit=2&cursor=<nextCursor da resposta anterior>"
+
+# 25) limit acima do teto -> 400
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' "$B/transactions?limit=101"
 ```
 
+O extrato não tem `total`: o fim é sinalizado pela **ausência** de `nextCursor`. É a diferença
+central em relação a `GET /accounts`, que tem `total` porque contar contas é barato.
+
 Executado contra o jar e um Postgres 17 reais, os 18 primeiros passos responderam os status
-acima. Os passos 19–22 vêm da etapa 5 e têm cobertura equivalente em
-`AccountSuggestionEndToEndTest`; entre execuções, limpe o banco:
-`TRUNCATE TABLE entry, transaction, account` — sem isso o passo 1 não devolve `[]` e o passo 4
-deixa de ser o primeiro conflito.
+acima — com a ressalva de que, desde a paginação, o passo 1 devolve
+`{"items":[],"page":0,"size":50,"total":0}` e não mais `[]`; o status `200` não mudou.
+Os passos 19–22 vêm da etapa 5 e têm cobertura equivalente em
+`AccountSuggestionEndToEndTest`. Os passos 23–25 são do extrato e têm cobertura em
+`TransactionListingEndToEndTest` (paginação completa, cursor opaco e `limit` fora da faixa);
+**esses três não foram executados à mão**, só pela suíte. Entre execuções, limpe o banco:
+`TRUNCATE TABLE entry, transaction, account` — sem isso o passo 4 deixa de ser o primeiro
+conflito.
 
 ### Sugestão de conta
 
@@ -307,8 +414,11 @@ guarde o `id` devolvido:
 
 ```bash
 B=http://localhost:8080
+# Credencial da demo (Basic). Em dev/test o padrão é demo/demo; fora deles, o que
+# estiver em DEMO_USER/DEMO_PASSWORD.
+AUTH="${DEMO_USER:-demo}:${DEMO_PASSWORD:-demo}"
 
-curl -s -i -X POST $B/accounts -H 'Content-Type: application/json' \
+curl -s -u "$AUTH" -i -X POST $B/accounts -H 'Content-Type: application/json' \
   -d '{"name":"Mercado","currency":"BRL","type":"EXPENSE"}'
 ```
 
@@ -324,7 +434,7 @@ Com a conta no banco, a sugestão é uma chamada só:
 
 ```bash
 # com sugestão: accountId presente e confidence acima do limiar
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
   -H 'Content-Type: application/json' -d '{"description":"Compra no mercado"}'
 ```
 
@@ -337,7 +447,7 @@ o `accountId` é **omitido** e só `confidence` volta. O status continua `200`:
 
 ```bash
 # sem sugestão: só confidence, sem accountId
-curl -s -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
+curl -s -u "$AUTH" -w '\nHTTP=%{http_code}\n' -X POST $B/transactions/suggest-account \
   -H 'Content-Type: application/json' -d '{"description":"pagamento ref 8841 loja do centro"}'
 ```
 
@@ -431,6 +541,10 @@ com.github.devnic0las.ledgerlens
 │                               LedgerRepository (porta), IdempotencyContent,
 │                               exception/IdempotencyConflictException
 ├── ledger/infrastructure       JdbcLedgerRepository (adaptador JDBC)
+├── security                    SecurityConfiguration (Basic auth stateless),
+│                               DemoCredentials (credencial sem default),
+│                               RateLimitFilter (Bucket4j + Caffeine, por IP),
+│                               ProblemDetail EntryPoint/AccessDenied (401/403 em RFC 9457)
 └── LedgerlensApplication       bootstrap Spring Boot
 ```
 
@@ -473,8 +587,9 @@ domínio — aceitável hoje, mas a resolver se um dos dois crescer.
 
 O que funciona hoje, pela API e contra o Postgres: criar e ler contas, postar transação com
 idempotência, consultar saldo derivado e sugerir conta por descrição — com o fake ou com um
-provedor real, se houver chave. Não há autenticação, paginação, estorno nem imutabilidade
-imposta pelo banco — ver limitações.
+provedor real, se houver chave. Não há autenticação, estorno nem imutabilidade imposta pelo
+banco — ver limitações. As leituras são paginadas: o extrato por keyset (`nextCursor`) e a
+listagem de contas por `OFFSET` (`page`/`size` com `total`).
 
 ## 6. Decisões e limitações
 
@@ -552,6 +667,12 @@ Decisões registradas que afetam o comportamento:
 
 Limitações conhecidas:
 
+- **Projeto de demonstração, para uso local — com uma camada mínima de proteção.** Existe
+  HTTP Basic com **um único usuário em memória** e rate limit por IP **em memória**, o que basta
+  para uma demo e não substitui autenticação de produção: não há cadastro, papéis, escopo por
+  cliente, revogação, nem limite distribuído. Como os buckets vivem no processo, **duas
+  instâncias atrás de um load balancer dobram a cota efetiva**; num deploy com mais de uma
+  réplica seria preciso um store compartilhado (Redis), o que está fora do escopo.
 - **Lançamentos mutáveis no banco.** Não há `REVOKE`/trigger que impeça `UPDATE`/`DELETE` em
   `entry`. A imutabilidade hoje é garantida só pelo modelo Java.
 - **O banco não valida balanceamento nem moeda.** Aceita transação desbalanceada e mistura de
@@ -562,11 +683,17 @@ Limitações conhecidas:
 - **Sem estorno.** Não há operação de reversal nem vínculo entre um lançamento e seu original.
 - **`idempotency_key` é global e sem escopo.** Não há separação por cliente/conta nem limite de
   tamanho; duas origens que usem a mesma chave colidem.
-- **`GET /accounts` não pagina.** Devolve a tabela inteira em uma resposta. Com muitas contas
-  isso vira payload e tempo de resposta proporcionais ao total; falta `LIMIT`/`OFFSET` ou
-  cursor e um envelope com metadados.
-- **Não há `GET /transactions`.** Transação só pode ser criada e relida pela chave de
-  idempotência; não há como listar o histórico.
+- **`GET /accounts` pagina por `OFFSET`.** Adequado à tabela de contas, que muda raramente:
+  uma conta criada no meio da navegação desloca a janela por um item. O extrato usa keyset
+  justamente porque muda o tempo todo.
+- **`GET /transactions?accountId=` filtra, mas a coluna de data é desnormalizada.** `entry`
+  carrega `occurred_at` copiado da transação, e um trigger do banco mantém a cópia em
+  sincronia. Sem isso o filtro custava 86 ms em 20 mil transações, porque a ordenação vive em
+  `transaction` e o filtro em `entry`, e nenhum índice serve às duas. O custo aceito é o dado
+  duplicado — pago uma vez, na escrita, em troca de leitura de página (0,24 ms).
+- **`GET /transactions` não tem `total`.** Numa lista por keyset o fim é sinalizado por
+  `nextCursor` ausente; contar o histórico inteiro a cada página anularia o ganho de paginar.
+  `GET /accounts` tem `total` porque contar contas é barato — a assimetria é decisão.
 - **Sem autenticação.** Qualquer cliente que alcance a porta pode criar conta e postar
   transação. Não há usuário, dono de conta nem escopo por cliente.
 - **Leitura header + entries em dois statements.** `findById`/`findByIdempotencyKey` leem o
@@ -616,8 +743,7 @@ A etapa do ledger está fechada. O que resta, fora deste escopo:
    atrás de flag na suíte. A validação de 03/12/2026 é um smoke test, não uma medição.
 4. **Calibrar o limiar de `0.5`** com um conjunto de descrições e conta esperada. O limiar foi
    mantido em `0.5` por decisão de 03/12/2026, mas continua escolhido, não medido.
-5. **Paginação em `GET /accounts`** e um `GET /transactions` para o histórico — hoje a única
-   leitura de transação é pela chave de idempotência.
+5. **Auth e rate limit** antes de expor o endpoint — ver item 1.
 6. **Autenticação e escopo por cliente** — hoje qualquer um que alcance a porta escreve no razão.
 7. **Correções de integridade** (PRs separados): imutabilidade no banco, validação de moeda no
    schema, bordas de `long`/`null` no domínio, escopo da chave de idempotência.
