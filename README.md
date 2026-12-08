@@ -258,22 +258,27 @@ Resultado nesta inspeção: **324 testes, 0 falhas, `BUILD SUCCESS`**.
 | `AccountControllerTest` | 18 | `POST /accounts` (201/409/400), `GET /accounts` (200, com `balanceCents`), `GET /accounts/{id}` (200/404/400), `GET /accounts/{id}/balance` (200/404/400) |
 | `JdbcLedgerRepositoryAccountBalancesTest` | 5 | Saldo em lote para a listagem: 5 tipos de conta, conta sem lançamento = 0, paridade com `balanceOf`, 1 query por página (não 1+N) |
 | `DemoFlowRateLimitTest` | 2 | Cotas **padrão**: 1 sugestão + 10 GETs + 2 POSTs sem 429; estouro traz `code: RATE_LIMITED` + `Retry-After` |
-| `ApiEndToEndTest` | 8 | Servidor + Postgres reais: criação e leitura de conta seguindo o `Location`, `500` sem detalhe interno, idempotência, 409, 422, 400, 404 |
+| `ApiEndToEndTest` | 12 | Servidor + Postgres reais: criação e leitura de conta seguindo o `Location`, `500` sem detalhe interno, idempotência, 409, 422, 400, 404, 401 — todos com `code`; as duas violações contábeis com codes distintos |
 | `TransactionListingIndexTest` | 3 | O índice `(occurred_at DESC, id DESC)` existe e o planner o usa no keyset |
 | `EntryOccurredAtTest` | 4 | `entry.occurred_at` sincronizado pelo banco; valor divergente é corrigido |
-| `JdbcLedgerRepositoryAccountListingTest` | 8 | Extrato por conta: filtro, dedup de transferência interna, keyset, página não trunca |
+| `EntryOccurredAtRecoveryTest` | 4 | O trigger corrige a cópia desnormalizada mesmo em escrita fora da aplicação |
+| `JdbcLedgerRepositoryAccountListingTest` | 10 | Extrato por conta: filtro, dedup de transferência interna, keyset, página não trunca |
 | `JdbcLedgerRepositoryListingTest` | 7 | Extrato: ordem, desempate por id, paginação sem repetir/pular, inserção concorrente |
 | `JdbcLedgerRepositoryQueryCountTest` | 2 | Página cheia custa 2 queries, não 1+N (medido no datasource) |
 | `JdbcAccountRepositoryPaginationTest` | 4 | `OFFSET` de contas: total, página além do fim, ordem total |
 | `TransactionListingControllerTest` | 17 | `GET /transactions`: default, cursor opaco, `limit`, `400` |
 | `TransactionListingEndToEndTest` | 11 | Extrato e envelope de contas pela borda HTTP real, incluindo `balanceCents` por conta e paridade com `/balance` |
 | `ProblemDetailsEndToEndTest` | 5 | 405/415/406/rota inexistente em `problem+json`; `500` no formato legado e sem vazar interno |
+| `DemoCredentialsTest` | 6 | Credencial sem default: branca, curta ou ausente não sobe |
+| `SecurityAuthenticationTest` | 9 | Basic na borda real: 401 sem `WWW-Authenticate`, 401 em `problem+json` com `code`, health e swagger públicos, preflight sem auth |
+| `SecurityCorsTest` | 8 | Preflight de GET e de POST /transactions sem auth e sem cota; allow-headers/expose corretos; 401 e 429 com `Allow-Origin` |
+| `RateLimitTest` | 5 | Buckets por IP e por categoria, health fora do limite, 401 não vira 429 (cotas reduzidas para o cenário caber) |
 | `SuggestionHoldsNoTransactionTest` | 2 | Leitura das candidatas dentro da transação; chamada ao provedor fora dela |
 | `CreateAccountCommandTest` | 4 | Id gerado no servidor, campos obrigatórios, formato delegado ao domínio |
 | `IdempotencyContentTest` | 7 | Identidade da idempotência (descrição + multiconjunto de lançamentos) |
 | `AccountTest` | 7 | Invariantes de `Account` |
 | `LedgerTest` | 7 | Regras em memória, incluindo concorrência |
-| `TransactionTest` | 6 | Invariantes de `Transaction`/`Entry` |
+| `TransactionTest` | 8 | Invariantes de `Transaction`/`Entry`, com as duas exceções contábeis específicas e a compatibilidade com a base |
 | `LedgerlensApplicationTests` | 1 | Contexto sobe com o schema migrado |
 
 Endpoints da etapa 4:
