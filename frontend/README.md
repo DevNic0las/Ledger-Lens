@@ -1,14 +1,17 @@
 # LedgerLens — front
 
-Front do LedgerLens: sugestão de conta (IA), plano de contas e extrato de transações,
-consumindo a API do backend (`feat/transactions-filter-by-account`). React 19 + Vite 8 +
-TypeScript strict + Tailwind 4 + componentes shadcn (base-ui). Sem biblioteca HTTP nem de
-estado: `fetch` e hooks.
+Tela de produto **Lançar transação** do LedgerLens: lançamento de dupla entrada com
+idempotência, sugestão de conta e extrato, consumindo a API do backend conforme o
+contrato em [`docs/api-contract.md`](../docs/api-contract.md) (commit `88387ac`).
+
+React 19 + Vite 8 + TypeScript strict + Tailwind 4 + componentes shadcn (base-ui).
+Sem biblioteca HTTP nem de estado: `fetch` e hooks.
 
 ## Como rodar
 
 1. Backend de pé (Postgres + API): na raiz do repositório,
-   `docker compose up -d --wait` e depois `./mvnw spring-boot:run` (porta 8080).
+   `docker compose up -d --wait` e depois `./mvnw spring-boot:run` (porta 8080),
+   com o perfil `dev` e `DEMO_USER`/`DEMO_PASSWORD` definidos (a demo usa `demo`/`demo`).
 2. Aqui, dentro de `frontend/`:
 
 ```
@@ -16,47 +19,143 @@ npm install
 npm run dev
 ```
 
-Abra o endereço que o Vite imprimir (padrão `http://localhost:5173`).
+Abra o endereço que o Vite imprimir (padrão `http://localhost:5173`) e entre com as
+credenciais da demo. A credencial fica **só em memória**: recarregar a aba volta ao login.
 
-- `npm test` — testes unitários (formatação e estado da sugestão).
+- `npm test` — testes unitários (dinheiro, idempotência, feedback por `code`, sugestão, formulário).
 - `npm run lint` — checagem de tipos (`tsc --noEmit`).
 - `npm run build` — checagem de tipos + bundle de produção em `dist/`.
+- `.env.example` traz `VITE_API_URL`: vazio em dev (proxy do Vite); em produção
+  (Cloudflare Pages) recebe a URL pública da API no build.
 
-## O que cada tela faz
+## A tela
 
-- **Sugestão**: descrição → botão **Sugerir** → proposta de conta com confiança. A proposta
-  é proposta, nunca categorização automática; o usuário pode trocar pelo select. "Confirmar"
-  é provisório — o backend só grava por `POST /transactions`, que exige lançamentos
-  balanceados que esta tela não coleta; nada é gravado.
-- **Contas**: plano de contas com paginação OFFSET (`page`/`size`, `total` do backend),
-  10 por página, botões Anterior/Próxima desabilitam nas pontas.
-- **Extrato**: transações em ordem decrescente, paginação keyset — botão "Carregar mais"
-  usa o `nextCursor` e some quando ele não vem mais. Filtro por conta (`accountId`):
-  trocar o filtro recomeça do primeiro cursor. Estados de loading (skeleton), vazio e erro
-  (com "Tentar de novo") nas duas listas.
+Duas colunas em telas grandes (≥1024px) e empilhada no mobile:
+
+| Esquerda | Direita |
+|---|---|
+| formulário **Lançar transação** | **Contas** (com saldo derivado) |
+| linhas de débito/crédito, sugestão, totais, feedback | **Extrato** (keyset, filtro por conta) |
+
+### Formulário de lançamento
+
+- **Linhas dinâmicas**: conta (select), direção (`Débito`/`Crédito`), valor em reais.
+  Adicionar/remover linha; a linha nasce sem conta e sem valor.
+- **Dinheiro sempre em centavos**: o texto digitado é convertido para `long` de centavos
+  no envio (`parseBrlToCents`, com `BigInt` — nada de `parseFloat`). Aceita `1.234,56`,
+  `1234,56` e `1234,5`; o ponto é sempre milhar e a vírgula sempre decimal, então `1.23`
+  é recusado em vez de interpretado errado.
+- **Totais em tempo real**: débitos, créditos e diferença (D − C), com badge `fecha`/`não fecha`.
+- **O formulário PODE enviar desbalanceado**, com valor zero/negativo ou com uma linha só:
+  é assim que a demo mostra o 422 real da API. Só bloqueia o que não é representável
+  (descrição em branco, linha sem conta, valor que não é número).
+
+### Sugestão de conta
+
+- `POST /transactions/suggest-account` com **debounce de 400 ms** enquanto a descrição é digitada.
+- Mostra a conta sugerida e a confiança (ex.: `Alimentação — 97%`) e permite **aplicar a
+  sugestão a uma linha**; o usuário sempre pode trocar pelo select.
+- **Nunca chama a API para descrição vazia** (ou acima de 200 caracteres).
+- **Resposta obsoleta é descartada**: cada mudança de descrição incrementa uma sequência e
+  só a resposta da sequência corrente vira estado (sem corrida entre requisições).
+- `200` sem `accountId` (abaixo do limiar) → “sem sugestão”; `502`
+  (`SUGGESTION_PROVIDER_UNAVAILABLE`), `429` ou falha de rede → “sugestão indisponível”.
+  Em todos esses casos **o formulário continua liberado**.
+
+### Idempotência
+
+- A chave é gerada com `crypto.randomUUID()` ao abrir/limpar o formulário e vai no header
+  `Idempotency-Key`.
+- **Retry com o mesmo conteúdo reutiliza a mesma chave** — é o que faz o backend devolver a
+  transação original (200) em vez de gravar duas vezes. A tela mostra a chave corrente e se
+  ela será reutilizada.
+- **Qualquer campo alterado depois de uma tentativa gera chave nova**, e uma nova chave
+  também é gerada após 201/200 (a próxima transação é outra) e após 409 (a chave está presa
+  ao conteúdo antigo).
+- A identidade do backend compara `description` **byte a byte (sem trim)** e o multiconjunto
+  de `(accountId, direction, amountCents)`. Por isso o corpo é montado uma vez e reenviado
+  exatamente igual, e a descrição vai como digitada.
+
+### Feedback por status e `code`
+
+A tela decide pelo **`code`** do problem+json (contrato §5), nunca pelo texto, e mostra o
+diagnóstico cru em badge (`HTTP 422 · TRANSACTION_UNBALANCED`) — é o diferencial da demo:
+
+| Resposta | `code` | Feedback na tela |
+|---|---|---|
+| 201 | — | “Lançamento registrado” + transação devolvida |
+| 200 | — | “Esta transação já havia sido registrada” + **transação original** (id/data/descrição/lançamentos) |
+| 409 | `IDEMPOTENCY_KEY_CONFLICT` | conflito de chave; a chave é renovada e é possível reenviar |
+| 422 | `TRANSACTION_UNBALANCED` | “Débitos ≠ créditos” |
+| 422 | `TRANSACTION_ACCOUNT_NOT_FOUND` | lista os `missingAccountIds` |
+| 422 | `TRANSACTION_ENTRY_AMOUNT_NOT_POSITIVE` | exige valor > 0 |
+| 422 | `TRANSACTION_TOO_FEW_ENTRIES` | exige dois lançamentos |
+| 429 | `RATE_LIMITED` | mostra o `Retry-After`/`retryAfterSeconds`, desabilita o envio até o fim da espera e **não repete em laço** |
+| 401 | `UNAUTHORIZED` | desloga (handler em `api.ts`) |
+| 400 | `INVALID_REQUEST_BODY`, `MALFORMED_REQUEST_BODY`, `MISSING_HEADER` | mostra a mensagem do backend |
+
+Sem `code` (contrato §5.2), a decisão cai no status (400/409/429/5xx).
+
+### Contas e extrato
+
+- **Contas**: `GET /accounts` com `size=200` (teto do backend) e **`balanceCents` de cada
+  item** (§6.1) — o saldo é derivado e pode ser negativo; `GET /accounts/{id}` não tem saldo
+  e não é usado. Clicar numa conta filtra o extrato; clicar de novo volta a “todas”.
+- **Extrato**: `GET /transactions?limit&cursor&accountId` (keyset). `nextCursor` ausente = fim
+  (não existe `total`). A transação aparece uma vez com todos os lançamentos, inclusive os de
+  outras contas.
+- Depois de um lançamento bem-sucedido, saldo e extrato recarregam automaticamente
+  (`refreshToken`), mantendo o conteúdo anterior na tela durante o refresh.
 
 ## Contrato consumido
 
 | Endpoint | Uso |
 |---|---|
-| `GET /accounts?page&size` | 200 `{items, page, size, total}`; 400 fora da faixa |
-| `GET /transactions?cursor&limit&accountId` | 200 `{items, nextCursor?}` — `nextCursor` ausente = fim; 404 conta inexistente |
-| `POST /transactions/suggest-account` | 200 `{accountId?, confidence}` — `accountId` omitido sem sugestão |
+| `GET /accounts?page&size` | 200 `{items, page, size, total}` com `balanceCents` por item; 400 `INVALID_PAGINATION` |
+| `GET /transactions?cursor&limit&accountId` | 200 `{items, nextCursor?}` — ausente = fim; 404 `ACCOUNT_NOT_FOUND` |
+| `POST /transactions` | header `Idempotency-Key` obrigatório; 201 gravado, 200 repetido, 409/422/429/400 |
+| `POST /transactions/suggest-account` | 200 `{accountId?, confidence}`; 502 `SUGGESTION_PROVIDER_UNAVAILABLE`; 429 |
 
-Erros 4xx/5xx em RFC 9457 (`application/problem+json`), traduzidos em `ApiError`
-(`src/api.ts`). Dinheiro trafega em centavos (`long`) e é formatado só na exibição
-(`src/lib/format.ts`): `12345` → `R$ 123,45`.
+Erros 4xx/5xx em RFC 9457 (`application/problem+json`), traduzidos em `ApiError`, que
+carrega `status`, `code`, `missingAccountIds` e `retryAfterSeconds` (`src/errors.ts`).
+
+## Código
+
+```
+src/
+  api.ts                  fetch + parse defensivo das respostas
+  errors.ts               Problem (RFC 9457 + code/message) e ApiError
+  types.ts                tipos do contrato (dinheiro em centavos)
+  lib/
+    money.ts              BRL ↔ centavos com BigInt (parse e formatação)
+    format.ts             formatação de exibição (R$, data, confiança, tipo, direção)
+  state/
+    idempotency.ts        quando reusar vs. gerar nova chave
+    postFeedback.ts       status/code → feedback da tela (+ badge HTTP)
+    suggestion.ts         decisão da sugestão (com conta / abaixo do limiar / erro)
+    transactionForm.ts    modelo do formulário: totais, validação, request
+    useAccountSuggestion.ts  debounce de 400 ms + descarte de resposta obsoleta
+    useAccounts.ts / useStatement.ts  carregamento das listas
+    session.ts            Basic em memória (nunca persistido)
+  screens/
+    LoginScreen.tsx  LedgerScreen.tsx  TransactionForm.tsx
+    AccountsPanel.tsx  StatementPanel.tsx  TransactionSummary.tsx
+```
+
+A lógica que merece teste está fora do JSX, em módulos puros: `money`, `idempotency`,
+`postFeedback`, `suggestion` e `transactionForm` têm testes unitários ao lado.
 
 ## Como o front fala com o backend
 
-Em dev, `vite.config.ts` encaminha `/accounts` e `/transactions` para `http://localhost:8080`
-(proxy do Vite). O navegador fala só com a origem do Vite e o backend não precisa de CORS —
-ele não foi alterado. `npm run build` gera bundle estático sem proxy; servir esse bundle em
-produção exigiria reverse proxy ou CORS no backend, fora do escopo.
+Em dev, `vite.config.ts` encaminha `/accounts` e `/transactions` para
+`http://localhost:8080` (proxy do Vite), e o proxy remove o `WWW-Authenticate` do 401 —
+com esse header o Chrome abriria o popup nativo e o `fetch` nunca entregaria o 401 ao app.
+Em produção, `VITE_API_URL` aponta para a API pública (Render) e o backend precisa liberar
+a origem do Pages em `LEDGERLENS_CORS_ALLOWED_ORIGINS` (§1 e §3 do contrato).
 
-## Dependências de UI (adicionadas em 05/12/2026)
+## Dependências de UI
 
-Runtime: `tailwindcss` + `@tailwindcss/vite` (4.3.5), `@base-ui/react`, `class-variance-authority`,
-`cn`, `lucide-react`, `tw-animate-css`, `shadcn`, `@fontsource-variable/geist` — instaladas pelo
-`shadcn init`/`shadcn add`. Dev: `@types/node`. Componentes shadcn em `src/components/ui/`:
-alert, badge, button, card, select, skeleton, table.
+Runtime: `tailwindcss` + `@tailwindcss/vite`, `@base-ui/react`,
+`class-variance-authority`, `cn`, `lucide-react`, `tw-animate-css`, `shadcn`,
+`@fontsource-variable/geist`. Componentes shadcn em `src/components/ui/`: alert, badge,
+button, card, input, label, select, skeleton, table.
