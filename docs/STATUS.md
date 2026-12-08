@@ -3,7 +3,7 @@
 > **Este documento é histórico, não um retrato do presente.** Cada seção abaixo descreve o
 > repositório **no momento da inspeção indicada**. Seções antigas não são reescritas: quando o
 > estado muda, uma nova inspeção datada é acrescentada ao final. Para o estado corrente, leia a
-> **última inspeção** ([07/12/2026](#inspeção-de-2026-12-07--tela-lançar-transação-e-contrato-de-erro-branch-feattransaction-entry-demo)).
+> **última inspeção** ([07/12/2026 (2)](#inspeção-de-2026-12-07-2--idempotência-persistida-na-aba-branch-featfront-idempotency-persistence)).
 
 Relatório gerado a partir da inspeção do repositório na branch `docs/readme-and-status`
 (base: `main` em `cdffa99`). Nada aqui foi inferido de intenção ou de mensagem de commit:
@@ -1836,3 +1836,126 @@ Frente à inspeção de 04/12 (274), o backend ganhou 50 testes: `DemoFlowRateLi
 `SecurityCorsTest` de 5 para 7, `TransactionTest` de 6 para 8 e ajustes nos demais asserções
 de `code`. O front saiu de 12 para 85 testes, com a lógica de dinheiro, idempotência, feedback
 e formulário extraída das telas para módulos puros.
+
+# Inspeção de 2026-12-07 (2) — idempotência persistida na aba (branch `feat/front-idempotency-persistence`)
+
+Continuação da inspeção de 07/12. Escopo estrito: `frontend/` e documentação; nenhum arquivo de
+`src/main`, migration ou configuração de runtime foi tocado. O backend não mudou — o contrato de
+`POST /transactions` continua o mesmo.
+
+## O que mudou
+
+| Área | Antes | Agora |
+|---|---|---|
+| Chave de idempotência | só em memória do componente | tentativa pendente `{key, contentHash}` em `sessionStorage`, por aba |
+| Identidade local | `transactionFingerprint` (string JSON comparada em memória) | `transactionContentHash` (FNV-1a de 64 bits sobre a identidade canônica), persistido junto com a chave |
+| Abrir o formulário | sempre `crypto.randomUUID()` | adota a tentativa pendente; o hash salvo decide entre reusar e renovar no envio |
+| Resposta definitiva | 201/200 e 409 renovavam a chave | 201/200 e 409 **apagam** a tentativa pendente e renovam |
+| Falha de rede/timeout/5xx | chave ficava em memória | tentativa **permanece** no storage (é o caso que a persistência protege) |
+| 422 | chave ficava em memória | tentativa **permanece**; editar o conteúdo muda o hash e renova a chave |
+
+`idempotency.ts` continua puro: recebe um `PendingAttemptStore` injetado. O store real
+(`createSessionPendingAttemptStore`) é o único ponto que toca o `sessionStorage`, e todo acesso
+está em `try/catch` — sem storage (modo privado, cota cheia, acesso bloqueado, ambiente sem o
+global), o app funciona sem persistência.
+
+## Por que
+
+O caso que a persistência protege: o POST chega ao backend e grava, mas a resposta se perde
+(rede cai, aba é recarregada, cold start estoura). Antes, a chave morria com a memória e o retry
+manual gerava outra chave — gravação dupla. Agora a chave sobrevive à recarga e o retry com o
+mesmo conteúdo recebe `200` com a transação original.
+
+**Alternativa descartada:** `localStorage`. Ele compartilha estado entre abas, então duas abas
+com conteúdos diferentes disputariam a mesma chave e uma sobrescreveria a outra; `sessionStorage`
+tem exatamente o escopo certo (a aba). Também descartada a conciliação por descrição no backend:
+está fora do escopo (só front) e exigiria endpoint novo.
+
+## Teste vermelho primeiro
+
+`idempotency.test.ts` foi reescrito antes da implementação (30 testes novos/ajustados). O
+primeiro `npm test` falhou com `TypeError: createSessionPendingAttemptStore is not a function`
+em 30 casos e 74 passando; depois da implementação, 105 passam.
+
+## Garantias provadas por teste
+
+| Garantia | Teste |
+|---|---|
+| Reuso com o mesmo hash (inclusive reordenar linhas) | `idempotency.test.ts` › `startAttempt`, `transactionContentHash` |
+| Renovação com hash diferente (descrição byte a byte, valor, conta, direção, linha duplicada) | idem |
+| Limpeza em 201, 200 e 409 | `settleAttempt` (`it.each([201, 200, 409])`), verificando o storage vazio |
+| Manutenção em rede (`null`), 500, 502, 422, 429, 400 e 401 | `settleAttempt` (`it.each([...])`), verificando o registro intacto |
+| Retry depois de reabrir a aba reusa a chave | `retry depois de reabrir a aba` |
+| Storage ausente, quebrado, cheio ou sem o global não lança e o app segue | `createSessionPendingAttemptStore` (5 casos) |
+| Registro corrompido é ignorado (chave nova, sem crash) | `restoreIdempotencyState`, `createSessionPendingAttemptStore` |
+
+## Dívidas abertas
+
+Tabela única, consolidada a partir das inspeções de 17/11 a 07/12. A coluna "registrada em" é a
+data em que a dívida apareceu no documento pela primeira vez; a inspeção corrente repete toda
+dívida ainda aberta.
+
+| Dívida | Registrada em | Status |
+|---|---|---|
+| Lançamentos mutáveis no banco: `UPDATE`/`DELETE` em `entry` aceitos, sem `REVOKE` nem trigger; imutabilidade só no modelo Java | 19/11 | Aberta |
+| Banco não valida balanceamento nem moeda: aceita transação desbalanceada e mistura de moedas; `currency` é `CHAR(3)` sem `CHECK` de formato | 19/11 | Aberta |
+| Bordas do domínio: overflow de `long` fecha transação desbalanceada; `direction = null` conta como crédito; `Entry.id` sem validação de nulidade nem de duplicidade | 19/11 | Aberta |
+| Sem estorno: não há operação, tipo de lançamento nem coluna ligando um lançamento ao original | 19/11 | Aberta |
+| `idempotency_key` global, sem escopo por cliente/conta e sem `CHECK` de tamanho | 19/11 | Aberta — o front usa UUID; o banco continua aceitando qualquer texto |
+| Leitura header + entries em dois statements em `findById`/`findByIdempotencyKey`, sem transação de leitura | 19/11 | Aberta — o extrato não tem esse problema; as leituras por id continuam com ele |
+| Proteção da `main` não verificável: `gh` não está no ambiente e a API responde `401` sem token | 19/11 (inalterada desde 17/11) | Aberta |
+| O teste do `500` depende de o schema não validar ISO 4217 | 27/11 | Aberta — gatilho acordado em 27/11: se o `CHECK` entrar, o teste é reescrito para injetar falha no adaptador, **não** afrouxado |
+| O fake não entende idioma: casa palavra exata, sem plural, `stemming` nem sinônimo | 28/11 | Aberta |
+| O limiar `0.5` não foi calibrado contra nada | 28/11 | Aberta — confirmada em 03/12: o teste manual não mede acerto |
+| Não há teste de que o `502` acontece com um provedor real indisponível | 28/11 | Aberta — parcialmente mitigada em 01/12 |
+| O adaptador HTTP não é exercitado por nenhum teste automatizado contra provedor real | 01/12 | Aberta — parcialmente endereçada em 03/12 (execução manual) |
+| O prompt não é protegido contra injeção | 01/12 | Aberta — mitigação parcial: id inventado é descartado |
+| Leitura das candidatas e chamada ao provedor deixaram de ser o mesmo instante | 01/12 | Aberta |
+| O corte de candidatas é feito em memória sobre `findAll()` | 02/12 | Aberta |
+| O seletor casa só pelo nome da conta | 02/12 | Aberta |
+| `AccountSuggestionServiceTest` mocka o `CandidateAccountSelector` | 02/12 (2) | Aberta |
+| Nenhum teste de integração da suíte exercita o provedor real, nem atrás de flag | 03/12 | Aberta |
+| A validação manual cobriu 9 contas e descrições quase iguais aos nomes | 03/12 | Aberta |
+| `GET /accounts` pagina por `OFFSET`, então conta criada entre páginas desloca a janela | 03/12 (2) | Aberta — aceito |
+| O cursor do extrato não é assinado: base64 decodifica e pode ser forjado | 03/12 (2) | Aberta por decisão |
+| `GET /transactions` devolve todos os lançamentos de cada transação, sem limite por resposta | 03/12 (2) | Aberta |
+| **`UPDATE transaction.occurred_at` dessincroniza `entry.occurred_at`**: o trigger está em `entry`, então mudar a data da transação não propaga, e o extrato filtrado passa a ordenar por uma data que não é a da transação. Confirmado empiricamente (2 linhas divergentes após um `UPDATE`). A correção proposta é uma migration que torne `occurred_at` imutável depois do primeiro lançamento — **decisão do usuário, pendente** | 03/12 (3) | Aberta — regra acordada: imutável após existir lançamento; o banco deve garantir, não só o Java. **V5 não criada**: aguarda aprovação |
+| **`session_replication_role = replica` desabilita o trigger** e permite gravar `entry.occurred_at` divergente (é o que `pg_restore` faz por padrão). Confirmado empiricamente | 03/12 (3) | Aberta — **script de reparação existe** em `docs/scripts/check-entry-occurred-at.sql` (verifica, repara só as divergentes, idempotente, aborta se sobrar divergência), com 4 testes de integração em `EntryOccurredAtRecoveryTest`. Não roda automaticamente: é operação manual pós-restauração |
+| **O `SELECT` extra do trigger `entry_sync_occurred_at` não foi medido sob carga em lote**: há uma leitura adicional de `transaction` por linha de `entry` inserida, e o custo em importação massiva é desconhecido | 03/12 (3) | Aberta — sem medição; medir antes de qualquer importação em volume |
+| Nenhum limite de gasto por token na chamada ao provedor de sugestão: há rate limit por IP (5/min, 30/min na demo), mas nenhum orçamento de gasto | 01/12 | Aberta — reavaliada em 07/12: o rate limit reduz o risco, não o elimina |
+| Um único usuário demo em memória, sem cadastro, papéis, escopo por cliente nem revogação; a credencial do front vive só na memória da aba | 07/12 | Aberta |
+| A `Idempotency-Key` persiste na aba (`sessionStorage`: chave + hash do conteúdo); limite restante: fechar a aba antes da resposta perde a chave, e um retry manual depois disso pode duplicar o lançamento | 07/12 | Aberta — **mitigada em 07/12 (2)**: recarregar a página depois de uma resposta perdida preserva a chave para o mesmo conteúdo; fechar a aba, ou um `sessionStorage` indisponível, continua perdendo-a |
+| O `429` de `POST /transactions` não foi reproduzido na UI (cota geral de 60/min); só o mapeamento unitário cobre o caso | 07/12 | Aberta |
+| `balanceCents` em `GET /accounts` custa uma agregação sobre `entry` por página; não há `EXPLAIN` nem medição com histórico grande | 07/12 | Aberta — a forma anterior (N+1) era pior, mas o custo novo não foi medido |
+| `retryAfterOf` continua exportado em `frontend/src/api.ts` sem chamador (código morto desde a refatoração do 429) | 07/12 | Aberta |
+| `AccountQueryService.findPage` não tem chamador em produção (só testes) desde a entrada de `findPageWithBalances` | 07/12 | Aberta — decidir entre remover ou documentar como API de aplicação |
+| `405`, `415`, `406`, rota inexistente e `500` não têm `code` no corpo; o contrato manda o cliente decidir pelo status nesses casos | 07/12 | Aberta por decisão — documentada em `docs/api-contract.md` §5.2 |
+| O servidor não envia `type` no `problem+json`; o RFC 9457 trata ausente como `about:blank`, mas clientes que exijam o campo precisam tolerar | 07/12 | Aberta por decisão — documentada no contrato |
+| Unicidade de conta (nome vs. nome+moeda) segue indefinida; por isso não há formulário de criação de conta nem mudança em `POST /accounts` | 07/12 | Aberta — decisão do usuário, pendente |
+| A sugestão automática com debounce de 400 ms contra a cota padrão de 5/min pode estourar 429 no perfil `dev` se a descrição for digitada em várias pausas | 07/12 | Aberta — a demo usa 30/min; o default versionado não mudou |
+| Bundle do front em um único chunk (417 kB, 137 kB gzip), sem code-splitting | 07/12 | Aberta — aceito para a demo |
+
+**Sem dívida nova nesta inspeção.** O resíduo conhecido — fechar a aba antes da resposta — está
+na linha da `Idempotency-Key` acima. O hash é FNV-1a, não criptográfico: uma colisão faria o app
+reusar a chave com conteúdo diferente, o backend responde `409` e a chave é renovada; o pior caso
+é uma tentativa extra, nunca gravação dupla — por isso não foi aberto como dívida.
+
+## Resultado do build
+
+```
+$ ./mvnw -B -Dmaven.repo.local="$PWD/.dsh_tmp_scorm/m2" -o test
+Tests run: 324, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS
+
+$ cd frontend && npm test
+Test Files  6 passed (6)
+     Tests  105 passed (105)
+
+$ cd frontend && npm run lint && npm run build
+tsc --noEmit: sem erros
+✓ built — 417,87 kB (137,68 kB gzip)
+```
+
+O front saiu de 85 para 105 testes (+20 em `idempotency.test.ts`). O backend permanece em 324,
+sem alteração de código.
+

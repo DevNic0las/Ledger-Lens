@@ -72,6 +72,14 @@ Duas colunas em telas grandes (≥1024px) e empilhada no mobile:
 - **Qualquer campo alterado depois de uma tentativa gera chave nova**, e uma nova chave
   também é gerada após 201/200 (a próxima transação é outra) e após 409 (a chave está presa
   ao conteúdo antigo).
+- A tentativa pendente (`{key, contentHash}`) é gravada em `sessionStorage` **antes** do
+  envio, então **recarregar a aba não perde a chave**: ao abrir o formulário, o mesmo conteúdo
+  reusa a chave e o backend responde 200. Conteúdo diferente muda o hash e renova a chave.
+- 201/200/409 **apagam** a tentativa pendente; falha de rede, timeout, 5xx, 422, 429, 400 e
+  401 a **mantêm** (em 422, editar o conteúdo muda o hash e renova).
+- Todo acesso ao `sessionStorage` é `try/catch`: em modo privado, cota cheia ou storage
+  bloqueado o app funciona sem persistência. Limite restante: **fechar a aba** antes da
+  resposta perde a chave.
 - A identidade do backend compara `description` **byte a byte (sem trim)** e o multiconjunto
   de `(accountId, direction, amountCents)`. Por isso o corpo é montado uma vez e reenviado
   exatamente igual, e a descrição vai como digitada.

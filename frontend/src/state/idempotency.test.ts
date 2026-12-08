@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
-  afterConflict,
-  afterSuccess,
+  PENDING_ATTEMPT_STORAGE_KEY,
+  createSessionPendingAttemptStore,
   newIdempotencyState,
+  restoreIdempotencyState,
+  settleAttempt,
   startAttempt,
-  transactionFingerprint,
+  transactionContentHash,
+  type IdempotencyState,
+  type PendingAttempt,
+  type PendingAttemptStore,
 } from './idempotency';
 import type { TransactionRequest } from '@/types';
 
@@ -14,6 +19,8 @@ const KEY_C = '33333333-3333-4333-8333-333333333333';
 
 const ACCOUNT_1 = 'a5296991-c5f0-4f92-9b80-89949a038457';
 const ACCOUNT_2 = 'd314211b-88af-4ffd-98d7-68349976cfc8';
+
+const PENDING: PendingAttempt = { key: KEY_A, contentHash: 'hash-da-tentativa' };
 
 function request(overrides: Partial<TransactionRequest> = {}): TransactionRequest {
   return {
@@ -37,129 +44,338 @@ function keySequence(...keys: string[]) {
   };
 }
 
-describe('newIdempotencyState', () => {
-  it('nasce com uma chave e sem tentativa', () => {
-    const state = newIdempotencyState(keySequence(KEY_A));
-    expect(state).toEqual({ key: KEY_A, attemptedFingerprint: null });
-  });
-});
+/** `sessionStorage` de mentira: só o mínimo que a fábrica usa. */
+class FakeStorage {
+  private readonly items = new Map<string, string>();
 
-describe('startAttempt', () => {
-  it('primeira tentativa mantém a chave do formulário', () => {
-    const initial = newIdempotencyState(keySequence(KEY_A));
-    const state = startAttempt(initial, transactionFingerprint(request()), keySequence());
+  getItem(key: string): string | null {
+    return this.items.get(key) ?? null;
+  }
 
-    expect(state.key).toBe(KEY_A);
-    expect(state.attemptedFingerprint).toBe(transactionFingerprint(request()));
-  });
+  setItem(key: string, value: string): void {
+    this.items.set(key, value);
+  }
 
-  it('retry com o mesmo conteúdo reutiliza a MESMA chave', () => {
-    const initial = newIdempotencyState(keySequence(KEY_A));
-    const fingerprint = transactionFingerprint(request());
-    const first = startAttempt(initial, fingerprint, keySequence());
-    const retry = startAttempt(first, fingerprint, keySequence());
+  removeItem(key: string): void {
+    this.items.delete(key);
+  }
 
-    expect(retry.key).toBe(KEY_A);
-  });
+  has(key: string): boolean {
+    return this.items.has(key);
+  }
+}
 
-  it('mudar a descrição depois de uma tentativa gera chave nova', () => {
-    const initial = newIdempotencyState(keySequence(KEY_A));
-    const first = startAttempt(initial, transactionFingerprint(request()), keySequence());
-    const changed = startAttempt(
-      first,
-      transactionFingerprint(request({ description: 'Pix para padaria' })),
-      keySequence(KEY_B),
-    );
+function storeOn(storage: FakeStorage): PendingAttemptStore {
+  return createSessionPendingAttemptStore(() => storage);
+}
 
-    expect(changed.key).toBe(KEY_B);
-    expect(changed.attemptedFingerprint).toBe(
-      transactionFingerprint(request({ description: 'Pix para padaria' })),
-    );
-  });
+function pendingStore(): { storage: FakeStorage; store: PendingAttemptStore } {
+  const storage = new FakeStorage();
+  const store = storeOn(storage);
+  store.write(PENDING);
+  return { storage, store };
+}
 
-  it('mudar valor, conta ou direção de uma linha gera chave nova', () => {
-    const initial = newIdempotencyState(keySequence(KEY_A));
-    const first = startAttempt(initial, transactionFingerprint(request()), keySequence());
+describe('transactionContentHash', () => {
+  it('é estável para o mesmo conteúdo e não expõe a descrição', () => {
+    const first = transactionContentHash(request());
+    const second = transactionContentHash(request());
 
-    const newAmount = startAttempt(
-      first,
-      transactionFingerprint(
-        request({
-          entries: [
-            { accountId: ACCOUNT_1, direction: 'DEBIT', amountCents: 9999 },
-            { accountId: ACCOUNT_2, direction: 'CREDIT', amountCents: 9999 },
-          ],
-        }),
-      ),
-      keySequence(KEY_B),
-    );
-    expect(newAmount.key).toBe(KEY_B);
-
-    const newAccount = startAttempt(
-      first,
-      transactionFingerprint(
-        request({
-          entries: [
-            { accountId: ACCOUNT_2, direction: 'DEBIT', amountCents: 10000 },
-            { accountId: ACCOUNT_1, direction: 'CREDIT', amountCents: 10000 },
-          ],
-        }),
-      ),
-      keySequence(KEY_C),
-    );
-    expect(newAccount.key).toBe(KEY_C);
+    expect(first).toBe(second);
+    expect(first).not.toContain('mercado');
+    expect(first.length).toBeGreaterThan(0);
   });
 
   it('reordenar as linhas NÃO muda a identidade (é multiconjunto)', () => {
     const forward = request();
     const reversed = request({ entries: [...forward.entries].reverse() });
 
-    expect(transactionFingerprint(forward)).toBe(transactionFingerprint(reversed));
+    expect(transactionContentHash(forward)).toBe(transactionContentHash(reversed));
   });
 
-  it('linha duplicada conta: adicionar uma linha igual muda a identidade', () => {
+  it('mudar a descrição muda o hash, inclusive espaço no fim (byte a byte)', () => {
+    expect(transactionContentHash(request({ description: 'Pix' }))).not.toBe(
+      transactionContentHash(request({ description: 'Pix ' })),
+    );
+    expect(transactionContentHash(request({ description: 'Pix' }))).not.toBe(
+      transactionContentHash(request({ description: 'Pix para padaria' })),
+    );
+  });
+
+  it('mudar valor, conta ou direção de uma linha muda o hash', () => {
+    const base = transactionContentHash(request());
+
+    const newAmount = transactionContentHash(
+      request({
+        entries: [
+          { accountId: ACCOUNT_1, direction: 'DEBIT', amountCents: 9999 },
+          { accountId: ACCOUNT_2, direction: 'CREDIT', amountCents: 9999 },
+        ],
+      }),
+    );
+    const newAccount = transactionContentHash(
+      request({
+        entries: [
+          { accountId: ACCOUNT_2, direction: 'DEBIT', amountCents: 10000 },
+          { accountId: ACCOUNT_1, direction: 'CREDIT', amountCents: 10000 },
+        ],
+      }),
+    );
+    const newDirection = transactionContentHash(
+      request({
+        entries: [
+          { accountId: ACCOUNT_1, direction: 'CREDIT', amountCents: 10000 },
+          { accountId: ACCOUNT_2, direction: 'CREDIT', amountCents: 10000 },
+        ],
+      }),
+    );
+
+    expect(newAmount).not.toBe(base);
+    expect(newAccount).not.toBe(base);
+    expect(newDirection).not.toBe(base);
+  });
+
+  it('linha duplicada conta: adicionar uma linha igual muda o hash', () => {
     const base = request();
-    const withDuplicate = request({
-      entries: [...base.entries, base.entries[0]],
-    });
 
-    expect(transactionFingerprint(withDuplicate)).not.toBe(transactionFingerprint(base));
+    expect(
+      transactionContentHash(
+        request({ entries: [...base.entries, base.entries[0]] }),
+      ),
+    ).not.toBe(transactionContentHash(base));
+  });
+});
+
+describe('newIdempotencyState', () => {
+  it('nasce com uma chave e sem tentativa', () => {
+    const state = newIdempotencyState(keySequence(KEY_A));
+
+    expect(state).toEqual({ key: KEY_A, attemptedHash: null });
+  });
+});
+
+describe('startAttempt', () => {
+  it('primeira tentativa mantém a chave do formulário e grava o hash', () => {
+    const hash = transactionContentHash(request());
+    const initial = newIdempotencyState(keySequence(KEY_A));
+    const state = startAttempt(initial, hash, keySequence());
+
+    expect(state).toEqual({ key: KEY_A, attemptedHash: hash });
   });
 
-  it('descrição compara byte a byte: espaço no fim muda a identidade', () => {
-    expect(transactionFingerprint(request({ description: 'Pix' }))).not.toBe(
-      transactionFingerprint(request({ description: 'Pix ' })),
+  it('retry com o mesmo conteúdo reutiliza a MESMA chave', () => {
+    const hash = transactionContentHash(request());
+    const initial = newIdempotencyState(keySequence(KEY_A));
+    const first = startAttempt(initial, hash, keySequence());
+    const retry = startAttempt(first, hash, keySequence());
+
+    expect(retry.key).toBe(KEY_A);
+    expect(retry.attemptedHash).toBe(hash);
+  });
+
+  it('mudar o conteúdo depois de uma tentativa gera chave nova', () => {
+    const initial = newIdempotencyState(keySequence(KEY_A));
+    const first = startAttempt(initial, transactionContentHash(request()), keySequence());
+    const changed = startAttempt(
+      first,
+      transactionContentHash(request({ description: 'Pix para padaria' })),
+      keySequence(KEY_B),
+    );
+
+    expect(changed.key).toBe(KEY_B);
+    expect(changed.attemptedHash).toBe(
+      transactionContentHash(request({ description: 'Pix para padaria' })),
     );
   });
 });
 
-describe('afterSuccess', () => {
-  it('gera chave nova e esquece a tentativa', () => {
-    const state = afterSuccess(keySequence(KEY_B));
+describe('restoreIdempotencyState', () => {
+  it('sem tentativa pendente, gera chave nova', () => {
+    const store = storeOn(new FakeStorage());
 
-    expect(state).toEqual({ key: KEY_B, attemptedFingerprint: null });
+    expect(restoreIdempotencyState(store, keySequence(KEY_C))).toEqual({
+      key: KEY_C,
+      attemptedHash: null,
+    });
   });
 
-  it('o formulário seguinte usa a chave nova na primeira tentativa', () => {
-    const initial = newIdempotencyState(keySequence(KEY_A));
-    const first = startAttempt(initial, transactionFingerprint(request()), keySequence());
-    const cleared = afterSuccess(keySequence(KEY_B));
-    const next = startAttempt(cleared, transactionFingerprint(request()), keySequence());
+  it('com tentativa pendente, adota a chave e o hash salvos sem gerar outra chave', () => {
+    const { store } = pendingStore();
 
-    expect(first.key).toBe(KEY_A);
-    expect(next.key).toBe(KEY_B);
+    expect(restoreIdempotencyState(store, keySequence())).toEqual({
+      key: KEY_A,
+      attemptedHash: PENDING.contentHash,
+    });
+  });
+
+  it('registro corrompido é ignorado e gera chave nova', () => {
+    const storage = new FakeStorage();
+    storage.setItem(PENDING_ATTEMPT_STORAGE_KEY, '{"key": "", "contentHash": "x"}');
+    const store = storeOn(storage);
+
+    expect(restoreIdempotencyState(store, keySequence(KEY_C))).toEqual({
+      key: KEY_C,
+      attemptedHash: null,
+    });
   });
 });
 
-describe('afterConflict', () => {
-  it('gera chave nova para permitir reenviar o mesmo conteúdo', () => {
-    const initial = newIdempotencyState(keySequence(KEY_A));
-    const conflict = startAttempt(initial, transactionFingerprint(request()), keySequence());
-    const recovered = afterConflict(keySequence(KEY_B));
-    const resend = startAttempt(recovered, transactionFingerprint(request()), keySequence());
+describe('createSessionPendingAttemptStore', () => {
+  it('grava, lê e apaga a tentativa pendente', () => {
+    const storage = new FakeStorage();
+    const store = storeOn(storage);
 
-    expect(conflict.key).toBe(KEY_A);
-    expect(resend.key).toBe(KEY_B);
-    expect(resend.attemptedFingerprint).toBe(transactionFingerprint(request()));
+    expect(store.read()).toBeNull();
+
+    store.write(PENDING);
+    expect(store.read()).toEqual(PENDING);
+    expect(storage.has(PENDING_ATTEMPT_STORAGE_KEY)).toBe(true);
+
+    store.clear();
+    expect(store.read()).toBeNull();
+    expect(storage.has(PENDING_ATTEMPT_STORAGE_KEY)).toBe(false);
+  });
+
+  it('funciona sem sessionStorage (null): não lança e não guarda nada', () => {
+    const store = createSessionPendingAttemptStore(() => null);
+
+    expect(store.read()).toBeNull();
+    expect(() => store.write(PENDING)).not.toThrow();
+    expect(() => store.clear()).not.toThrow();
+    expect(store.read()).toBeNull();
+  });
+
+  it('sem o global sessionStorage (Node/SSR), o store real degrada para "sem persistência"', () => {
+    // Este teste roda com `environment: 'node'`: o global não existe. É o caminho padrão
+    // do store em produção quando o navegador bloqueia o storage.
+    expect(typeof sessionStorage).toBe('undefined');
+    const store = createSessionPendingAttemptStore();
+
+    expect(store.read()).toBeNull();
+    expect(() => store.write(PENDING)).not.toThrow();
+    expect(() => store.clear()).not.toThrow();
+  });
+
+  it('não propaga erro quando o acesso ao storage lança (modo privado)', () => {
+    const store = createSessionPendingAttemptStore(() => {
+      throw new Error('SecurityError');
+    });
+
+    expect(store.read()).toBeNull();
+    expect(() => store.write(PENDING)).not.toThrow();
+    expect(() => store.clear()).not.toThrow();
+  });
+
+  it('não propaga erro quando o storage está cheio ou bloqueado', () => {
+    const blocked = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {
+        throw new Error('SecurityError');
+      },
+    };
+    const store = createSessionPendingAttemptStore(() => blocked);
+
+    expect(() => store.write(PENDING)).not.toThrow();
+    expect(() => store.clear()).not.toThrow();
+    expect(store.read()).toBeNull();
+  });
+
+  it('ignora registro que não é JSON ou não tem chave/hash válidos', () => {
+    const invalid = [
+      'não é json',
+      'null',
+      '[]',
+      '{"contentHash":"x"}',
+      '{"key":"x"}',
+      '{"key":"","contentHash":"x"}',
+      '{"key":"x","contentHash":1}',
+    ];
+
+    for (const raw of invalid) {
+      const storage = new FakeStorage();
+      storage.setItem(PENDING_ATTEMPT_STORAGE_KEY, raw);
+      expect(storeOn(storage).read()).toBeNull();
+    }
+  });
+});
+
+describe('settleAttempt', () => {
+  const attempt: IdempotencyState = { key: KEY_A, attemptedHash: PENDING.contentHash };
+
+  it.each([201, 200, 409])('apaga a chave pendente e gera chave nova em %i', (status) => {
+    const { storage, store } = pendingStore();
+    const next = settleAttempt(attempt, status, store, keySequence(KEY_B));
+
+    expect(next).toEqual({ key: KEY_B, attemptedHash: null });
+    expect(store.read()).toBeNull();
+    expect(storage.has(PENDING_ATTEMPT_STORAGE_KEY)).toBe(false);
+  });
+
+  it.each([null, 500, 502, 422, 429, 400, 401])('mantém a chave pendente em %s', (status) => {
+    const { store } = pendingStore();
+    const next = settleAttempt(attempt, status, store, keySequence());
+
+    expect(next).toBe(attempt);
+    expect(store.read()).toEqual(PENDING);
+  });
+});
+
+describe('retry depois de reabrir a aba', () => {
+  it('mesmo conteúdo reutiliza a chave pendente (erro de rede mantém)', () => {
+    const storage = new FakeStorage();
+    const store = storeOn(storage);
+    const hash = transactionContentHash(request());
+
+    const attempt = startAttempt(newIdempotencyState(keySequence(KEY_A)), hash, keySequence());
+    store.write({ key: attempt.key, contentHash: hash });
+
+    // Erro de rede: sem status, a tentativa fica pendente.
+    const kept = settleAttempt(attempt, null, store, keySequence());
+    expect(kept.key).toBe(KEY_A);
+    expect(store.read()).toEqual({ key: KEY_A, contentHash: hash });
+
+    // A aba recarrega: a chave vem do storage e o mesmo conteúdo a reutiliza.
+    const restored = restoreIdempotencyState(store, keySequence());
+    const retry = startAttempt(restored, transactionContentHash(request()), keySequence());
+
+    expect(restored).toEqual({ key: KEY_A, attemptedHash: hash });
+    expect(retry.key).toBe(KEY_A);
+  });
+
+  it('conteúdo diferente renova a chave e regrava o hash persistido', () => {
+    const storage = new FakeStorage();
+    const store = storeOn(storage);
+    const firstHash = transactionContentHash(request());
+    const first = startAttempt(newIdempotencyState(keySequence(KEY_A)), firstHash, keySequence());
+    store.write({ key: first.key, contentHash: firstHash });
+
+    const restored = restoreIdempotencyState(store, keySequence());
+    const changedHash = transactionContentHash(request({ description: 'Pix para padaria' }));
+    const changed = startAttempt(restored, changedHash, keySequence(KEY_B));
+    store.write({ key: changed.key, contentHash: changedHash });
+
+    expect(changed.key).toBe(KEY_B);
+
+    const reloaded = restoreIdempotencyState(store, keySequence());
+    expect(reloaded).toEqual({ key: KEY_B, attemptedHash: changedHash });
+    expect(startAttempt(reloaded, changedHash, keySequence()).key).toBe(KEY_B);
+    expect(
+      startAttempt(reloaded, transactionContentHash(request()), keySequence(KEY_C)).key,
+    ).toBe(KEY_C);
+  });
+
+  it('201/200/409 encerram a tentativa: reabrir depois gera chave nova', () => {
+    const { store } = pendingStore();
+    const attempt: IdempotencyState = { key: KEY_A, attemptedHash: PENDING.contentHash };
+
+    settleAttempt(attempt, 201, store, keySequence(KEY_B));
+
+    expect(restoreIdempotencyState(store, keySequence(KEY_C))).toEqual({
+      key: KEY_C,
+      attemptedHash: null,
+    });
   });
 });

@@ -555,6 +555,29 @@ query/path que não converte (ex.: `accountId` que não é UUID) responde `INVAL
 - A chave é **global** (sem escopo por usuário/conta) e não tem limite de tamanho. Use UUID.
 - Retry de rede/timeout deve repetir **exatamente** o mesmo corpo e a mesma chave.
 
+#### Persistência da chave no cliente (front)
+
+O backend não muda: quem guarda a chave é a aba do navegador. A tentativa pendente é
+`{ key, contentHash }` em `sessionStorage` (chave `ledgerlens.pending-idempotency-attempt`),
+onde `contentHash` é o FNV-1a de 64 bits da identidade canônica acima (`description` +
+multiconjunto ordenado das linhas). As regras:
+
+| Evento | Chave pendente |
+|---|---|
+| Abrir o formulário | se existe pendente, é **adotada**; o hash salvo diz se o próximo envio reusa ou renova |
+| Enviar com o **mesmo** conteúdo do hash salvo | **reusa** a mesma chave (é o que garante o `200` do backend) |
+| Enviar com conteúdo **diferente** do hash salvo | **renova** a chave e regrava o novo hash |
+| `201`, `200` ou `409` | **apaga** (a tentativa lógica terminou; a próxima usa chave nova) |
+| Rede, timeout, `5xx` | **mantém** — é exatamente o caso que a persistência protege |
+| `422` | **mantém** — o retry com o mesmo conteúdo continua com a mesma chave; editar o conteúdo muda o hash e renova |
+| `429`, `400`, `401` | mantém (a tentativa não foi concluída; a chave pode ser reenviada) |
+
+Todo acesso ao `sessionStorage` é `try/catch` e opcional: em modo privado, com a cota cheia ou
+com o storage bloqueado, o app segue funcionando **sem persistência** (a chave vive só em
+memória). Limite que permanece: fechar a aba (ou um `sessionStorage` indisponível) antes da
+resposta perde a chave; o retry depois disso pode duplicar o lançamento — o backend não oferece
+consulta por conteúdo.
+
 ---
 
 ### 6.6 `POST /transactions/suggest-account` — sugerir conta
