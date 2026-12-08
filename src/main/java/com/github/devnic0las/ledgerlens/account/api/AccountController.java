@@ -1,7 +1,9 @@
 package com.github.devnic0las.ledgerlens.account.api;
 
 import com.github.devnic0las.ledgerlens.account.application.AccountBalanceService;
+import com.github.devnic0las.ledgerlens.account.application.AccountPageWithBalances;
 import com.github.devnic0las.ledgerlens.account.application.AccountQueryService;
+import com.github.devnic0las.ledgerlens.account.application.AccountWithBalance;
 import com.github.devnic0las.ledgerlens.account.application.CreateAccountCommand;
 import com.github.devnic0las.ledgerlens.account.application.CreateAccountService;
 import com.github.devnic0las.ledgerlens.account.domain.Account;
@@ -30,7 +32,9 @@ import java.util.UUID;
  *   <li>{@code POST /accounts} — {@code 201} com o id gerado e {@code Location} em
  *       {@code /accounts/{id}}; {@code 409} se {@code (name, currency)} já existir;
  *       {@code 400} para corpo inválido.</li>
- *   <li>{@code GET /accounts} — {@code 200} com a lista; lista vazia é {@code []}, não 404.</li>
+ *   <li>{@code GET /accounts} — {@code 200} com envelope {@code {items, page, size, total}},
+ *       e cada item traz {@code balanceCents} (saldo derivado, em centavos). Lista vazia é
+ *       {@code {"items":[]}} com {@code 200}, não 404.</li>
  *   <li>{@code GET /accounts/{id}} — {@code 200}, {@code 404} se não existir, {@code 400} se o
  *       id da URL não for UUID.</li>
  *   <li>{@code GET /accounts/{id}/balance} — saldo derivado, em centavos. Mesmos status.</li>
@@ -82,6 +86,11 @@ class AccountController {
    *
    * <p><b>{@code page} é 0-based.</b> É o que o {@code offset} do repositório já significa;
    * converter para 1-based na borda só criaria duas convenções no mesmo projeto.
+   *
+   * <p><b>Cada item traz {@code balanceCents}.</b> O saldo é derivado dos lançamentos e
+   * composto pela camada de aplicação numa leitura em lote — uma query para a página inteira,
+   * não uma por conta. O cálculo é o mesmo de {@code GET /accounts/{id}/balance}, e conta sem
+   * lançamento vale {@code 0}. Nenhum saldo é armazenado.
    */
   @GetMapping
   ResponseEntity<AccountPageResponse> list(
@@ -97,7 +106,7 @@ class AccountController {
               "size must be between 1 and " + MAX_PAGE_SIZE + ", got " + pageSize);
     }
 
-    var result = queryService.findPage(pageIndex * pageSize, pageSize);
+    var result = queryService.findPageWithBalances(pageIndex * pageSize, pageSize);
 
     return ResponseEntity.ok(AccountPageResponse.of(result, pageIndex, pageSize));
   }
@@ -126,10 +135,33 @@ class AccountController {
     }
   }
 
+  /**
+   * Atributos da conta. <b>Sem saldo</b>: esta resposta é compartilhada por
+   * {@code POST /accounts} e {@code GET /accounts/{id}}, e o contrato desses dois não ganha
+   * {@code balanceCents}. Saldo de uma conta é {@code GET /accounts/{id}/balance}.
+   */
   record AccountResponse(UUID id, String name, String currency, String type) {
 
     static AccountResponse of(Account account) {
       return new AccountResponse(account.id(), account.name(), account.currency(), account.type().name());
+    }
+  }
+
+  /**
+   * Item da <b>listagem</b>: os atributos da conta mais o saldo derivado.
+   *
+   * <p>Record separado de propósito. {@code balanceCents} só existe em {@code GET /accounts};
+   * colocar o campo em {@link AccountResponse} o faria aparecer também no {@code POST
+   * /accounts} e no {@code GET /accounts/{id}}, mudando um contrato que não devia mudar.
+   */
+  record AccountWithBalanceResponse(UUID id, String name, String currency, String type,
+                                    long balanceCents) {
+
+    static AccountWithBalanceResponse of(AccountWithBalance item) {
+      var account = item.account();
+      return new AccountWithBalanceResponse(
+              account.id(), account.name(), account.currency(), account.type().name(),
+              item.balanceCents());
     }
   }
 
@@ -140,12 +172,12 @@ class AccountController {
    * Envelope da listagem. {@code total} vem do banco, não do tamanho de {@code items}: é o
    * total da tabela, que é o que permite ao cliente calcular quantas páginas existem.
    */
-  record AccountPageResponse(List<AccountResponse> items, int page, int size, long total) {
+  record AccountPageResponse(List<AccountWithBalanceResponse> items,
+                             int page, int size, long total) {
 
-    static AccountPageResponse of(com.github.devnic0las.ledgerlens.account.domain.AccountPage result,
-                                  int page, int size) {
+    static AccountPageResponse of(AccountPageWithBalances result, int page, int size) {
       return new AccountPageResponse(
-              result.accounts().stream().map(AccountResponse::of).toList(),
+              result.items().stream().map(AccountWithBalanceResponse::of).toList(),
               page, size, result.total());
     }
   }

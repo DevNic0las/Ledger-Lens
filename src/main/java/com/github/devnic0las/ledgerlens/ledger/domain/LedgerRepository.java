@@ -2,6 +2,8 @@ package com.github.devnic0las.ledgerlens.ledger.domain;
 
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.IdempotencyConflictException;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -89,4 +91,28 @@ public interface LedgerRepository {
    * conta inexistente.
    */
   java.util.OptionalLong balanceOf(UUID accountId);
+
+  /**
+   * Saldo de <b>várias</b> contas de uma vez, para a listagem de contas.
+   *
+   * <p><b>Uma query para o lote inteiro, não 1 + N.</b> A listagem mostra o saldo de cada item
+   * da página; chamar {@link #balanceOf(UUID)} por conta faria a página de 50 custar 51 idas ao
+   * banco. O adaptador resolve o lote numa agregação só e o teste de custo mede isso no
+   * {@code DataSource}.
+   *
+   * <p><b>Mesmo cálculo de {@link #balanceOf(UUID)}.</b> A regra do lado normal do tipo de
+   * conta ({@code ASSET}/{@code EXPENSE} somam débito; {@code LIABILITY}/{@code EQUITY}/
+   * {@code REVENUE} somam crédito) não é reescrita de forma divergente: as duas operações
+   * compartilham o mesmo SQL no adaptador, e a paridade com o domínio é provada por teste nos
+   * cinco tipos.
+   *
+   * <p><b>Contrato do mapa:</b> traz uma entrada para cada conta existente pedida, com
+   * {@code 0} quando não há lançamento. Ids que não existem ficam <b>fora</b> do mapa — a
+   * ausência é explícita, como no {@code OptionalLong} vazio de {@link #balanceOf(UUID)}, e
+   * não se confunde com saldo zero. Coleção vazia devolve mapa vazio sem ir ao banco.
+   *
+   * @param accountIds contas cujo saldo se quer; pode ser vazia
+   * @return saldo em centavos por id de conta existente
+   */
+  Map<UUID, Long> balancesOf(Collection<UUID> accountIds);
 }
