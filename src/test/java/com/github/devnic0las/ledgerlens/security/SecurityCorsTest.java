@@ -88,6 +88,62 @@ class SecurityCorsTest {
             "Access-Control-Allow-Headers deveria conter Idempotency-Key: " + allowHeaders(response));
   }
 
+  /**
+   * O preflight de <b>POST /transactions</b> — a chamada da tela de lançamento — precisa
+   * liberar exatamente os três headers que a requisição real envia, e liberar também o método
+   * POST. É o preflight que o navegador faz antes de gravar; se um header faltar aqui, o
+   * `fetch` real nem sai e o erro só aparece no console, sem resposta do servidor.
+   *
+   * <p>Também prova que o preflight passa <b>sem autenticação</b>: o navegador não manda
+   * `Authorization` no `OPTIONS`.
+   */
+  @Test
+  void preflightDePostTransactionsLiberaOsTresHeadersSemLogin() throws Exception {
+    var response = http.send(HttpRequest.newBuilder(uri("/transactions"))
+            .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+            .header("Origin", ORIGEM_PERMITIDA)
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "Authorization, Content-Type, Idempotency-Key")
+            .header("Forwarded", "for=203.0.113.120")
+            .build(), HttpResponse.BodyHandlers.ofString());
+
+    assertTrue(response.statusCode() == 200 || response.statusCode() == 204,
+            "preflight de POST /transactions deveria ser 200/204, veio " + response.statusCode());
+
+    assertEquals(ORIGEM_PERMITIDA, allowOrigin(response).orElse(null));
+    var allowed = allowHeaders(response).toLowerCase();
+    assertTrue(allowed.contains("authorization"), "faltou Authorization: " + allowed);
+    assertTrue(allowed.contains("content-type"), "faltou Content-Type: " + allowed);
+    assertTrue(allowed.contains("idempotency-key"), "faltou Idempotency-Key: " + allowed);
+
+    var methods = response.headers().firstValue("Access-Control-Allow-Methods").orElse("").toLowerCase();
+    assertTrue(methods.contains("post"), "o preflight precisa liberar POST: " + methods);
+
+    // Retry-After e X-RateLimit-Remaining são lidos pelo JS no 429: precisam ser expostos.
+    var exposed = response.headers().firstValue("Access-Control-Expose-Headers").orElse("").toLowerCase();
+    assertTrue(exposed.contains("retry-after"), "faltou expor Retry-After: " + exposed);
+    assertTrue(exposed.contains("x-ratelimit-remaining"),
+            "faltou expor X-RateLimit-Remaining: " + exposed);
+  }
+
+  /**
+   * Origem liberada que não está na lista não recebe {@code Allow-Origin} no preflight de POST
+   * — e o preflight não é autenticado, então a recusa vem do CORS, não do 401.
+   */
+  @Test
+  void preflightDePostTransactionsDeOrigemProibidaNaoLiberaHeaders() throws Exception {
+    var response = http.send(HttpRequest.newBuilder(uri("/transactions"))
+            .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+            .header("Origin", ORIGEM_PROIBIDA)
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "Authorization, Content-Type, Idempotency-Key")
+            .build(), HttpResponse.BodyHandlers.ofString());
+
+    assertTrue(allowOrigin(response).isEmpty(),
+            "origem proibida não pode receber Allow-Origin: " + allowOrigin(response).orElse(""));
+  }
+
+
   @Test
   void origemNaoPermitidaNaoRecebeAllowOrigin() throws Exception {
     var response = preflight(ORIGEM_PROIBIDA, "GET");
@@ -154,6 +210,40 @@ class SecurityCorsTest {
 
     assertTrue(get.statusCode() != 429,
             "preflight não pode consumir a cota geral, veio " + get.statusCode());
+  }
+
+  /**
+   * O preflight de <b>POST /transactions</b> também não consome cota — é o caso da tela: cada
+   * lançamento é precedido de um OPTIONS. Se o preflight pagasse cota, gastar a cota geral (3
+   * neste teste) aconteceria no dobro da velocidade, porque a mesma chamada custaria duas
+   * (preflight + requisição real).
+   */
+  @Test
+  void preflightDePostTransactionsNaoConsomeCota() throws Exception {
+    String ip = "203.0.113.89";
+
+    for (int attempt = 0; attempt < 10; attempt++) {
+      var preflight = http.send(HttpRequest.newBuilder(uri("/transactions"))
+              .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+              .header("Origin", ORIGEM_PERMITIDA)
+              .header("Access-Control-Request-Method", "POST")
+              .header("Access-Control-Request-Headers", "Authorization, Content-Type, Idempotency-Key")
+              .header("Forwarded", "for=" + ip)
+              .build(), HttpResponse.BodyHandlers.ofString());
+      assertTrue(preflight.statusCode() < 400,
+              "preflight " + (attempt + 1) + " deveria passar, veio " + preflight.statusCode());
+    }
+
+    // A cota geral continua cheia: uma requisição real não pode vir 429.
+    var real = http.send(HttpRequest.newBuilder(uri("/accounts"))
+            .header("Origin", ORIGEM_PERMITIDA)
+            .header("Authorization", basic())
+            .header("Forwarded", "for=" + ip)
+            .GET()
+            .build(), HttpResponse.BodyHandlers.ofString());
+
+    assertTrue(real.statusCode() != 429,
+            "preflight de POST não pode consumir a cota da requisição real, veio " + real.statusCode());
   }
 
   private HttpResponse<String> preflight(String origin, String method) throws Exception {
