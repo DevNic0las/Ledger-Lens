@@ -3,12 +3,14 @@ import { postTransaction } from '@/api';
 import { ApiError } from '@/errors';
 import type { Account, Direction } from '@/types';
 import {
-  afterConflict,
-  afterSuccess,
+  beginAttempt,
+  createSessionPendingAttemptStore,
   newIdempotencyState,
-  startAttempt,
-  transactionFingerprint,
+  restoreIdempotencyState,
+  settleAttempt,
+  transactionContentHash,
   type IdempotencyState,
+  type PendingAttemptStore,
 } from '@/state/idempotency';
 import {
   errorFeedback,
@@ -63,6 +65,13 @@ const DIRECTION_ITEMS: Array<{ value: Direction; label: string }> = [
 /** Só para o painel de sugestão: quantos segundos o debounce espera. */
 const DEBOUNCE_LABEL = `${SUGGEST_DEBOUNCE_MS} ms`;
 
+/**
+ * Um único store por aba: a tentativa pendente é da aba, não do componente. A chave só é
+ * gravada quando um envio acontece (`beginAttempt`) e apagada quando a resposta é
+ * definitiva (`settleAttempt`, 201/200/409).
+ */
+const PENDING_STORE: PendingAttemptStore = createSessionPendingAttemptStore();
+
 type LineError = { account?: string; amount?: string };
 
 export function TransactionForm({
@@ -74,7 +83,14 @@ export function TransactionForm({
 }) {
   const [description, setDescription] = useState('');
   const [entries, setEntries] = useState<FormEntry[]>(() => initialEntries());
-  const [idempotency, setIdempotency] = useState<IdempotencyState>(() => newIdempotencyState());
+  /**
+   * Ao abrir o formulário, uma tentativa pendente na aba é adotada: se o conteúdo for o
+   * mesmo, o retry reusa a chave que o backend (talvez) já gravou; se for outro, o hash
+   * não bate e a chave é renovada no envio.
+   */
+  const [idempotency, setIdempotency] = useState<IdempotencyState>(() =>
+    restoreIdempotencyState(PENDING_STORE),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<PostFeedback | null>(null);
   const [descriptionError, setDescriptionError] = useState<string | null>(null);
@@ -160,6 +176,8 @@ export function TransactionForm({
     setDescriptionError(null);
     setFeedback(null);
     setApplyTargetKey('');
+    // Limpar é decisão explícita do usuário: a tentativa pendente deixa de valer.
+    PENDING_STORE.clear();
     setIdempotency(newIdempotencyState());
   }
 
@@ -184,8 +202,9 @@ export function TransactionForm({
     setLineErrors({});
 
     // Mesma chave enquanto o conteúdo for o mesmo da última tentativa; troca se mudou.
-    const fingerprint = transactionFingerprint(built.request);
-    const attempt = startAttempt(idempotency, fingerprint);
+    // `beginAttempt` grava (chave, hash) no sessionStorage antes do envio: se a resposta
+    // se perder, recarregar a aba ainda permite o retry com a mesma chave.
+    const attempt = beginAttempt(idempotency, built.request, PENDING_STORE);
     setIdempotency(attempt);
 
     setSubmitting(true);
@@ -193,20 +212,20 @@ export function TransactionForm({
     try {
       const result = await postTransaction(built.request, attempt.key);
       setFeedback(successFeedback(result.status, result.transaction, result.replayed));
-      // 201 e 200 encerram a tentativa lógica: a próxima transação usa chave nova.
-      setIdempotency(afterSuccess());
+      // 201/200 encerram a tentativa lógica: a próxima transação usa chave nova.
+      setIdempotency(settleAttempt(attempt, result.status, PENDING_STORE));
       setDescription('');
       setEntries(initialEntries());
       setApplyTargetKey('');
       onCommitted();
     } catch (error) {
       const apiError = error instanceof ApiError ? error : null;
-      const mapped = errorFeedback(apiError?.status ?? null, apiError?.problem ?? null);
+      const status = apiError?.status ?? null;
+      const mapped = errorFeedback(status, apiError?.problem ?? null);
       setFeedback(mapped);
-      if (mapped.kind === 'keyConflict') {
-        // 409 prende a chave ao conteúdo antigo: renovar permite reenviar o mesmo pedido.
-        setIdempotency(afterConflict());
-      }
+      // 409 prende a chave ao conteúdo antigo: renovar permite reenviar o mesmo pedido.
+      // Em rede/timeout/5xx/422 a tentativa fica pendente e a mesma chave é reenviada.
+      setIdempotency(settleAttempt(attempt, status, PENDING_STORE));
       if (mapped.kind === 'rateLimited' && mapped.retryAfterSeconds !== null) {
         setCooldownUntil(Date.now() + mapped.retryAfterSeconds * 1000);
         setClock(Date.now());
@@ -216,12 +235,11 @@ export function TransactionForm({
     }
   }
 
-  const currentFingerprint = (() => {
+  const currentHash = (() => {
     const built = buildTransactionRequest(description, entries);
-    return built.kind === 'ok' ? transactionFingerprint(built.request) : null;
+    return built.kind === 'ok' ? transactionContentHash(built.request) : null;
   })();
-  const keyWillBeReused =
-    currentFingerprint !== null && idempotency.attemptedFingerprint === currentFingerprint;
+  const keyWillBeReused = currentHash !== null && idempotency.attemptedHash === currentHash;
 
   return (
     <Card>
@@ -443,7 +461,7 @@ export function TransactionForm({
           <IdempotencyNote
             keyValue={idempotency.key}
             reused={keyWillBeReused}
-            hasAttempt={idempotency.attemptedFingerprint !== null}
+            hasAttempt={idempotency.attemptedHash !== null}
           />
 
           {feedback !== null && (
