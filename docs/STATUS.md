@@ -3,7 +3,7 @@
 > **Este documento é histórico, não um retrato do presente.** Cada seção abaixo descreve o
 > repositório **no momento da inspeção indicada**. Seções antigas não são reescritas: quando o
 > estado muda, uma nova inspeção datada é acrescentada ao final. Para o estado corrente, leia a
-> **última inspeção** ([04/12/2026](#inspeção-de-2026-12-04--correção-da-paginação-do-extrato-filtrado-branch-feattransactions-filter-by-account)).
+> **última inspeção** ([07/12/2026](#inspeção-de-2026-12-07--tela-lançar-transação-e-contrato-de-erro-branch-feattransaction-entry-demo)).
 
 Relatório gerado a partir da inspeção do repositório na branch `docs/readme-and-status`
 (base: `main` em `cdffa99`). Nada aqui foi inferido de intenção ou de mensagem de commit:
@@ -1691,3 +1691,148 @@ Frente à inspeção de 03/12 (3) (268), entraram 6 testes: `EntryOccurredAtReco
 lançamentos por transação). O teste antigo `manyEntriesPerTransactionDoNotTruncateThePage` foi
 reescrito como `manyEntriesPerTransactionStillFillThePage`, com 10 lançamentos por transação em
 vez de 4 — o caso que a heurística não passava.
+---
+
+# Inspeção de 2026-12-07 — tela "Lançar transação" e contrato de erro (branch `feat/transaction-entry-demo`)
+
+Antes de qualquer código, o contrato foi escrito em [`docs/api-contract.md`](api-contract.md)
+(commit `88387ac`) e o front foi implementado contra ele. Este documento continua histórico: o
+que está acima descreve o repositório nas datas indicadas e não foi reescrito.
+
+Base: `main` em `7591bc9`. 19 commits, 63 arquivos, `+5468 / −1019`.
+
+## O que mudou
+
+| Área | Antes | Agora |
+|---|---|---|
+| Contrato | disperso em javadoc e README | `docs/api-contract.md`: método, path, headers, body, todos os status e tabela de `code` |
+| Erro de negócio | `problem+json` com `title`/`detail` | idem **mais `code` e `message` estáveis** (`api/ErrorCode`, `api/ApiProblems`) |
+| Desbalanceado vs. poucos lançamentos | um único `InvalidTransactionException` | `UnbalancedTransactionException` e `TooFewEntriesException` (base `InvalidTransactionException` virou abstrata) — sem mudar a regra contábil |
+| `GET /accounts` | sem saldo | cada item traz `balanceCents` via **uma** agregação para a página (`LedgerRepository.balancesOf`) |
+| `POST /accounts`, `GET /accounts/{id}` | sem saldo | **inalterados** (record de item separado); unicidade ainda em aberto |
+| Front | 3 abas (Sugestão/Contas/Extrato) | uma tela em duas colunas: formulário + contas com saldo + extrato; empilhada no mobile |
+| Idempotência | só documentada no backend | chave gerada pelo front (`crypto.randomUUID()`), reusada em retry idêntico, renovada ao mudar campo, após 201/200 e após 409 |
+| Feedback | mensagem genérica por status | decisão por `code` + badge `HTTP 422 · TRANSACTION_UNBALANCED`, com a transação original no 200 |
+| Rate limit | cotas padrão sem prova de uso normal | `DemoFlowRateLimitTest` prova 1 sugestão + 10 GETs + 2 POSTs sem 429; demo usa `RATE_LIMIT_SUGGEST_PER_MINUTE=30` |
+| CORS | preflight de `GET` coberto | preflight de `POST /transactions` com `Authorization`, `Content-Type` e `Idempotency-Key`, sem auth e sem cota |
+
+## Achado que o teste vermelho revelou
+
+O `@RestControllerAdvice` do projeto era **código morto nos 400**. Com
+`spring.mvc.problemdetails.enabled=true`, o Boot auto-configura um `ProblemDetailsExceptionHandler`
+com `@Order(0)` que já trata `MethodArgumentNotValidException`, `MissingRequestHeaderException`,
+`HttpMessageNotReadableException` e `MethodArgumentTypeMismatchException`. O nosso advice, sem
+ordem, perdia a corrida: o 400 saía com `detail` genérico do Spring e **sem `code`** — exatamente
+o caso que o front precisa mapear. A correção foi `@Order(HIGHEST_PRECEDENCE)`; 8 testes
+existentes falharam antes disso e passaram depois.
+
+## Garantias provadas por teste
+
+| Garantia | Teste |
+|---|---|
+| Violações contábeis com `code` distinto (`TRANSACTION_UNBALANCED` / `TRANSACTION_TOO_FEW_ENTRIES`) | `TransactionTest`, `TransactionControllerTest`, `ApiEndToEndTest` |
+| 400 com `code` (`MISSING_HEADER`, `MALFORMED_REQUEST_BODY`, `INVALID_REQUEST_BODY`, `INVALID_PARAMETER`, `INVALID_CURSOR`, `INVALID_PAGINATION`) | `TransactionControllerTest`, `TransactionListingControllerTest`, `AccountControllerTest`, `ApiEndToEndTest` |
+| `balanceCents` segue o lado normal nos 5 tipos, conta sem lançamento = 0, custo de uma query | `JdbcLedgerRepositoryAccountBalancesTest`, `AccountQueryServiceTest`, `TransactionListingEndToEndTest` |
+| Preflight de `POST /transactions` libera os 3 headers, sem auth e sem consumir cota | `SecurityCorsTest` |
+| Sequência normal da demo não recebe 429 com as cotas padrão; estouro traz `code: RATE_LIMITED` + `Retry-After` | `DemoFlowRateLimitTest` |
+| 401 com `code: UNAUTHORIZED` e sem `WWW-Authenticate` | `SecurityAuthenticationTest` |
+| Front: BRL↔centavos sem ponto flutuante, decisão de chave, feedback por `code`, debounce/descarte de sugestão obsoleta | `money.test.ts`, `idempotency.test.ts`, `postFeedback.test.ts`, `suggestion.test.ts`, `transactionForm.test.ts` (85 testes) |
+
+## Verificação na borda real (servidor + Postgres + navegador)
+
+- `201` no primeiro envio; `200` com a **mesma transação** no retry com a mesma chave; `409` com
+  `IDEMPOTENCY_KEY_CONFLICT` ao trocar o conteúdo; `422` com `TRANSACTION_UNBALANCED`;
+  `422` com `TRANSACTION_ACCOUNT_NOT_FOUND` e `missingAccountIds`.
+- No navegador: resposta perdida no primeiro POST → feedback de falha de rede → **retry com o
+  mesmo corpo e a mesma chave** → `HTTP 200` "Esta transação já havia sido registrada" com a
+  transação original, e chave nova depois.
+- Preflight de origem liberada `200` com os três headers; origem fora da lista `403` sem
+  `Access-Control-Allow-Origin`.
+- `POST /accounts` continua devolvendo só `{id, name, currency, type}` (sem saldo).
+
+## Dívidas abertas
+
+Tabela única, consolidada a partir das inspeções de 17/11 a 07/12. A coluna "registrada em" é a
+data em que a dívida apareceu no documento pela primeira vez; a inspeção corrente repete toda
+dívida ainda aberta.
+
+| Dívida | Registrada em | Status |
+|---|---|---|
+| Lançamentos mutáveis no banco: `UPDATE`/`DELETE` em `entry` aceitos, sem `REVOKE` nem trigger; imutabilidade só no modelo Java | 19/11 | Aberta |
+| Banco não valida balanceamento nem moeda: aceita transação desbalanceada e mistura de moedas; `currency` é `CHAR(3)` sem `CHECK` de formato | 19/11 | Aberta |
+| Bordas do domínio: overflow de `long` fecha transação desbalanceada; `direction = null` conta como crédito; `Entry.id` sem validação de nulidade nem de duplicidade | 19/11 | Aberta |
+| Sem estorno: não há operação, tipo de lançamento nem coluna ligando um lançamento ao original | 19/11 | Aberta |
+| `idempotency_key` global, sem escopo por cliente/conta e sem `CHECK` de tamanho | 19/11 | Aberta — o front usa UUID; o banco continua aceitando qualquer texto |
+| Leitura header + entries em dois statements em `findById`/`findByIdempotencyKey`, sem transação de leitura | 19/11 | Aberta — o extrato não tem esse problema; as leituras por id continuam com ele |
+| Proteção da `main` não verificável: `gh` não está no ambiente e a API responde `401` sem token | 19/11 (inalterada desde 17/11) | Aberta |
+| O teste do `500` depende de o schema não validar ISO 4217 | 27/11 | Aberta — gatilho acordado em 27/11: se o `CHECK` entrar, o teste é reescrito para injetar falha no adaptador, **não** afrouxado |
+| O fake não entende idioma: casa palavra exata, sem plural, `stemming` nem sinônimo | 28/11 | Aberta |
+| O limiar `0.5` não foi calibrado contra nada | 28/11 | Aberta — confirmada em 03/12: o teste manual não mede acerto |
+| Não há teste de que o `502` acontece com um provedor real indisponível | 28/11 | Aberta — parcialmente mitigada em 01/12 |
+| O adaptador HTTP não é exercitado por nenhum teste automatizado contra provedor real | 01/12 | Aberta — parcialmente endereçada em 03/12 (execução manual) |
+| O prompt não é protegido contra injeção | 01/12 | Aberta — mitigação parcial: id inventado é descartado |
+| Leitura das candidatas e chamada ao provedor deixaram de ser o mesmo instante | 01/12 | Aberta |
+| O corte de candidatas é feito em memória sobre `findAll()` | 02/12 | Aberta |
+| O seletor casa só pelo nome da conta | 02/12 | Aberta |
+| `AccountSuggestionServiceTest` mocka o `CandidateAccountSelector` | 02/12 (2) | Aberta |
+| Nenhum teste de integração da suíte exercita o provedor real, nem atrás de flag | 03/12 | Aberta |
+| A validação manual cobriu 9 contas e descrições quase iguais aos nomes | 03/12 | Aberta |
+| `GET /accounts` pagina por `OFFSET`, então conta criada entre páginas desloca a janela | 03/12 (2) | Aberta — aceito |
+| O cursor do extrato não é assinado: base64 decodifica e pode ser forjado | 03/12 (2) | Aberta por decisão |
+| `GET /transactions` devolve todos os lançamentos de cada transação, sem limite por resposta | 03/12 (2) | Aberta |
+| **`UPDATE transaction.occurred_at` dessincroniza `entry.occurred_at`**: o trigger está em `entry`, então mudar a data da transação não propaga, e o extrato filtrado passa a ordenar por uma data que não é a da transação. Confirmado empiricamente (2 linhas divergentes após um `UPDATE`). A correção proposta é uma migration que torne `occurred_at` imutável depois do primeiro lançamento — **decisão do usuário, pendente** | 03/12 (3) | Aberta — regra acordada: imutável após existir lançamento; o banco deve garantir, não só o Java. **V5 não criada**: aguarda aprovação |
+| **`session_replication_role = replica` desabilita o trigger** e permite gravar `entry.occurred_at` divergente (é o que `pg_restore` faz por padrão). Confirmado empiricamente | 03/12 (3) | Aberta — **script de reparação existe** em `docs/scripts/check-entry-occurred-at.sql` (verifica, repara só as divergentes, idempotente, aborta se sobrar divergência), com 4 testes de integração em `EntryOccurredAtRecoveryTest`. Não roda automaticamente: é operação manual pós-restauração |
+| **O `SELECT` extra do trigger `entry_sync_occurred_at` não foi medido sob carga em lote**: há uma leitura adicional de `transaction` por linha de `entry` inserida, e o custo em importação massiva é desconhecido | 03/12 (3) | Aberta — sem medição; medir antes de qualquer importação em volume |
+| Nenhum limite de gasto por token na chamada ao provedor de sugestão: há rate limit por IP (5/min, 30/min na demo), mas nenhum orçamento de gasto | 01/12 | Aberta — reavaliada em 07/12: o rate limit reduz o risco, não o elimina |
+| Um único usuário demo em memória, sem cadastro, papéis, escopo por cliente nem revogação; a credencial do front vive só na memória da aba | 07/12 | Aberta |
+| A `Idempotency-Key` vive só na memória da aba: recarregar a página depois de uma resposta perdida perde a chave, e um retry manual pode duplicar o lançamento | 07/12 | Aberta — mitigação exigiria persistir a tentativa (localStorage) ou conciliação por descrição |
+| O `429` de `POST /transactions` não foi reproduzido na UI (cota geral de 60/min); só o mapeamento unitário cobre o caso | 07/12 | Aberta |
+| `balanceCents` em `GET /accounts` custa uma agregação sobre `entry` por página; não há `EXPLAIN` nem medição com histórico grande | 07/12 | Aberta — a forma anterior (N+1) era pior, mas o custo novo não foi medido |
+| `retryAfterOf` continua exportado em `frontend/src/api.ts` sem chamador (código morto desde a refatoração do 429) | 07/12 | Aberta |
+| `AccountQueryService.findPage` não tem chamador em produção (só testes) desde a entrada de `findPageWithBalances` | 07/12 | Aberta — decidir entre remover ou documentar como API de aplicação |
+| `405`, `415`, `406`, rota inexistente e `500` não têm `code` no corpo; o contrato manda o cliente decidir pelo status nesses casos | 07/12 | Aberta por decisão — documentada em `docs/api-contract.md` §5.2 |
+| O servidor não envia `type` no `problem+json`; o RFC 9457 trata ausente como `about:blank`, mas clientes que exijam o campo precisam tolerar | 07/12 | Aberta por decisão — documentada no contrato |
+| Unicidade de conta (nome vs. nome+moeda) segue indefinida; por isso não há formulário de criação de conta nem mudança em `POST /accounts` | 07/12 | Aberta — decisão do usuário, pendente |
+| A sugestão automática com debounce de 400 ms contra a cota padrão de 5/min pode estourar 429 no perfil `dev` se a descrição for digitada em várias pausas | 07/12 | Aberta — a demo usa 30/min; o default versionado não mudou |
+| Bundle do front em um único chunk (417 kB, 137 kB gzip), sem code-splitting | 07/12 | Aberta — aceito para a demo |
+
+**Fechada nesta inspeção:** "Sem autenticação: qualquer cliente que alcance a porta cria conta,
+posta transação e lê o extrato inteiro" (25/11) — fechada em 05/12 pelo commit `1757241`
+(HTTP Basic com usuário demo, `401` em `problem+json`) e pelo `7591bc9` (sem
+`WWW-Authenticate`, CORS configurável por ambiente). Não constava como fechada porque não houve
+inspeção entre as duas datas; o resíduo (usuário único, sem revogação) está registrado como
+dívida nova acima.
+
+Fechadas nas inspeções anteriores e por isso fora da tabela: sem API REST (19/11), sem
+porta/adaptador para `Account` (19/11), `application.yaml` sem datasource (19/11), testes de
+concorrência no nível do banco (19/11), ausência de modelo real de IA (28/11), erros fora do
+RFC 9457 (01/12), chamada remota dentro da transação (01/12), prompt com a tabela inteira
+(28/11), adaptador nunca exercitado (01/12), `GET /accounts` sem paginação (25/11), ausência
+de `GET /transactions` (25/11), e o fator de busca `4` do extrato filtrado (03/12 (3)).
+
+`docs/STATUS.md` é histórico por decisão: a seção de 04/12 continua com a contagem daquele dia
+(274); a contagem corrente é a desta seção.
+
+## Resultado do build
+
+```
+$ ./mvnw -B -Dmaven.repo.local="$PWD/.dsh_tmp_scorm/m2" -o test
+Tests run: 324, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS
+
+$ cd frontend && npm test
+Test Files  6 passed (6)
+     Tests  85 passed (85)
+
+$ cd frontend && npm run lint && npm run build
+tsc --noEmit: sem erros
+✓ built — 416,95 kB (137,25 kB gzip)
+```
+
+Frente à inspeção de 04/12 (274), o backend ganhou 50 testes: `DemoFlowRateLimitTest` 2,
+`JdbcLedgerRepositoryAccountBalancesTest` 5, `AccountQueryServiceTest` de 4 para 8,
+`AccountControllerTest` de 17 para 18, `TransactionControllerTest` de 9 para 11,
+`ApiEndToEndTest` de 8 para 12, `TransactionListingEndToEndTest` de 9 para 11,
+`SecurityCorsTest` de 5 para 7, `TransactionTest` de 6 para 8 e ajustes nos demais asserções
+de `code`. O front saiu de 12 para 85 testes, com a lógica de dinheiro, idempotência, feedback
+e formulário extraída das telas para módulos puros.

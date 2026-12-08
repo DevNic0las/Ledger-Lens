@@ -1,11 +1,29 @@
+import { formatCentsAsBrlInput } from './money';
+
 /** Formatação só na exibição. Dinheiro trafega como long de centavos e aqui vira texto. */
 
+/**
+ * Centavos → "R$ 1.234,56" sem passar por ponto flutuante: a parte inteira e os centavos
+ * são separados em `BigInt` (`formatCentsAsBrlInput`). Negativo fica "-R$ 123,45".
+ */
 export function formatCents(cents: number): string {
-  const formatted = new Intl.NumberFormat('pt-BR', {
-    style: 'currency',
-    currency: 'BRL',
-  }).format(cents / 100);
-  return formatted.replace(/\u00a0/g, ' ');
+  if (!Number.isSafeInteger(cents)) {
+    return String(cents);
+  }
+  const negative = cents < 0;
+  const absolute = negative ? -cents : cents;
+  return `${negative ? '-' : ''}R$ ${formatCentsAsBrlInput(absolute)}`;
+}
+
+/** Diferença com sinal explícito, para deixar claro o lado que falta: "+R$ 10,00". */
+export function formatSignedCents(cents: number): string {
+  if (!Number.isSafeInteger(cents)) {
+    return String(cents);
+  }
+  if (cents > 0) {
+    return `+${formatCents(cents)}`;
+  }
+  return formatCents(cents);
 }
 
 const dateFormatter = new Intl.DateTimeFormat('pt-BR', {
@@ -26,4 +44,21 @@ export function formatInstant(iso: string): string {
 
 export function formatConfidence(confidence: number): string {
   return `${Math.round(confidence * 100)}%`;
+}
+
+const ACCOUNT_TYPE_LABEL: Record<string, string> = {
+  ASSET: 'ativo',
+  LIABILITY: 'passivo',
+  EQUITY: 'patrimônio',
+  REVENUE: 'receita',
+  EXPENSE: 'despesa',
+};
+
+/** Tipo do plano de contas em português; tipo desconhecido aparece como veio. */
+export function formatAccountType(type: string): string {
+  return ACCOUNT_TYPE_LABEL[type] ?? type;
+}
+
+export function formatDirection(direction: 'DEBIT' | 'CREDIT'): string {
+  return direction === 'DEBIT' ? 'Débito' : 'Crédito';
 }

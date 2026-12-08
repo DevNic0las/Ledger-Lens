@@ -1,5 +1,6 @@
 package com.github.devnic0las.ledgerlens.security;
 
+import com.github.devnic0las.ledgerlens.api.ErrorCode;
 import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -43,6 +44,9 @@ class ProblemDetailAuthenticationEntryPoint implements AuthenticationEntryPoint 
     var problem = ProblemDetail.forStatusAndDetail(HttpStatus.UNAUTHORIZED,
             "Authentication is required to access this resource");
     problem.setTitle("Unauthorized");
+    // Mesmo formato de erro do resto da API: o front decide por `code`, nunca por texto.
+    problem.setProperty("code", ErrorCode.UNAUTHORIZED.code());
+    problem.setProperty("message", "Authentication is required to access this resource");
 
     response.setStatus(HttpStatus.UNAUTHORIZED.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);

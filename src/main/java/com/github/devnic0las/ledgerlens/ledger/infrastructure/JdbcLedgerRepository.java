@@ -20,6 +20,9 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
@@ -316,13 +319,8 @@ public class JdbcLedgerRepository implements LedgerRepository {
   @Override
   public OptionalLong balanceOf(UUID accountId) {
     return jdbc.sql("""
-                    SELECT COALESCE(SUM(
-                               CASE
-                                   WHEN a.type IN ('ASSET', 'EXPENSE') AND e.direction = 'DEBIT' THEN e.amount_cents
-                                   WHEN a.type IN ('ASSET', 'EXPENSE') AND e.direction = 'CREDIT' THEN -e.amount_cents
-                                   WHEN a.type IN ('LIABILITY', 'EQUITY', 'REVENUE') AND e.direction = 'CREDIT' THEN e.amount_cents
-                                   WHEN a.type IN ('LIABILITY', 'EQUITY', 'REVENUE') AND e.direction = 'DEBIT' THEN -e.amount_cents
-                               END), 0)
+                    SELECT COALESCE(SUM(""" + SIGNED_ENTRY_AMOUNT + """
+                    ), 0)
                     FROM account a
                     LEFT JOIN entry e ON e.account_id = a.id
                     WHERE a.id = :accountId
@@ -334,6 +332,60 @@ public class JdbcLedgerRepository implements LedgerRepository {
             .map(OptionalLong::of)
             .orElseGet(OptionalLong::empty);
   }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p><b>Uma query agregada para o lote.</b> O {@code GROUP BY a.id} garante uma linha por
+   * conta, e o {@code LEFT JOIN} garante que conta sem lançamento apareça com {@code 0} em vez
+   * de desaparecer. A forma óbvia — chamar {@link #balanceOf(UUID)} por conta — faria a página
+   * de 50 custar 51 queries.
+   *
+   * <p><b>A soma é por conta, não por tipo.</b> O {@code CASE} é o mesmo de
+   * {@link #balanceOf(UUID)} (constante {@link #SIGNED_ENTRY_AMOUNT}), então a regra do lado
+   * normal continua num lugar só.
+   *
+   * <p>Ids inexistentes ficam fora do mapa: a agregação parte de {@code account}, e o que não
+   * existe não gera linha. Isso mantém a mesma semântica do {@code OptionalLong} vazio.
+   */
+  @Override
+  public Map<UUID, Long> balancesOf(Collection<UUID> accountIds) {
+    if (accountIds.isEmpty()) {
+      return Map.of();
+    }
+
+    var result = new LinkedHashMap<UUID, Long>();
+    jdbc.sql("""
+                    SELECT a.id, COALESCE(SUM(""" + SIGNED_ENTRY_AMOUNT + """
+                    ), 0) AS balance_cents
+                    FROM account a
+                    LEFT JOIN entry e ON e.account_id = a.id
+                    WHERE a.id IN (:accountIds)
+                    GROUP BY a.id
+                    """)
+            .param("accountIds", accountIds)
+            .query((rs, rowNum) -> Map.entry(
+                    rs.getObject("id", UUID.class),
+                    rs.getLong("balance_cents")))
+            .list()
+            .forEach(entry -> result.put(entry.getKey(), entry.getValue()));
+    return result;
+  }
+
+  /**
+   * Valor assinado de um lançamento pelo lado normal do tipo da conta, em SQL.
+   *
+   * <p>Constante única de propósito: {@link #balanceOf(UUID)} e {@link #balancesOf(Collection)}
+   * precisam do <b>mesmo</b> critério. Duas cópias do {@code CASE} divergiriam na primeira
+   * mudança de regra, e o sintoma seria saldo diferente na lista e na tela da conta.
+   */
+  private static final String SIGNED_ENTRY_AMOUNT = """
+          CASE
+              WHEN a.type IN ('ASSET', 'EXPENSE') AND e.direction = 'DEBIT' THEN e.amount_cents
+              WHEN a.type IN ('ASSET', 'EXPENSE') AND e.direction = 'CREDIT' THEN -e.amount_cents
+              WHEN a.type IN ('LIABILITY', 'EQUITY', 'REVENUE') AND e.direction = 'CREDIT' THEN e.amount_cents
+              WHEN a.type IN ('LIABILITY', 'EQUITY', 'REVENUE') AND e.direction = 'DEBIT' THEN -e.amount_cents
+          END""";
 
   private void insertEntries(Transaction transaction) {
     for (Entry entry : transaction.entries()) {

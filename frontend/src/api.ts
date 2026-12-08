@@ -1,10 +1,11 @@
-import type { Account, AccountPage, TransactionPage } from './types';
+import type { Account, AccountPage, Transaction, TransactionPage, TransactionRequest } from './types';
 import { ApiError, type Problem } from './errors';
+import type { SuggestOutcome, SuggestionBody } from './state/suggestion';
 
 /**
  * URL base da API, vinda de variável de ambiente do build (VITE_API_URL).
  * Vazia em dev: o proxy do Vite encaminha /accounts e /transactions para o backend.
- * Em produção (Render), aponte para a URL pública da API.
+ * Em produção (Cloudflare Pages), aponte para a URL pública da API no Render.
  */
 const API_URL: string = import.meta.env.VITE_API_URL ?? '';
 
@@ -47,42 +48,6 @@ function url(path: string): string {
   return `${API_URL}${path}`;
 }
 
-async function parseProblem(response: Response): Promise<Problem | null> {
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('application/problem+json')) {
-    return null;
-  }
-  try {
-    const body: unknown = await response.json();
-    if (body === null || typeof body !== 'object') {
-      return null;
-    }
-    const problem = body as Problem;
-    return typeof problem.title === 'string' || typeof problem.detail === 'string' ? problem : null;
-  } catch {
-    return null;
-  }
-}
-
-async function assertOk(response: Response): Promise<void> {
-  if (response.ok) {
-    return;
-  }
-  if (response.status === 401 && currentCredentials !== null && onUnauthorized !== null) {
-    onUnauthorized();
-  }
-  throw new ApiError(response.status, await parseProblem(response));
-}
-
-/** Retry-After do 429 (rate limit), em segundos. */
-export function retryAfterOf(error: unknown): number | null {
-  if (error instanceof ApiError && error.status === 429 && error.problem !== null) {
-    const seconds = (error.problem as Problem & { retryAfterSeconds?: unknown }).retryAfterSeconds;
-    return typeof seconds === 'number' ? seconds : null;
-  }
-  return null;
-}
-
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
@@ -98,11 +63,90 @@ const isUuid = (value: unknown): value is string =>
   typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 
+/**
+ * Corpo de erro RFC 9457 (§5). Só é lido quando o Content-Type é o problem+json;
+ * o 500 legado (§5.2) vem em application/json e fica como `null` — a tela decide pelo status.
+ */
+async function parseProblem(response: Response): Promise<Problem | null> {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/problem+json')) {
+    return null;
+  }
+  try {
+    const body: unknown = await response.json();
+    if (!isRecord(body)) {
+      return null;
+    }
+    const problem: Problem = {
+      type: typeof body.type === 'string' ? body.type : undefined,
+      title: typeof body.title === 'string' ? body.title : undefined,
+      status: typeof body.status === 'number' ? body.status : undefined,
+      detail: typeof body.detail === 'string' ? body.detail : undefined,
+      code: typeof body.code === 'string' ? body.code : undefined,
+      message: typeof body.message === 'string' ? body.message : undefined,
+      missingAccountIds: Array.isArray(body.missingAccountIds)
+        ? body.missingAccountIds.filter((id): id is string => typeof id === 'string')
+        : undefined,
+      retryAfterSeconds:
+        typeof body.retryAfterSeconds === 'number' ? body.retryAfterSeconds : undefined,
+      errors: Array.isArray(body.errors)
+        ? body.errors
+            .filter(isRecord)
+            .map((issue) => ({
+              field: typeof issue.field === 'string' ? issue.field : undefined,
+              message: typeof issue.message === 'string' ? issue.message : undefined,
+            }))
+        : undefined,
+    };
+    return problem.title !== undefined || problem.detail !== undefined || problem.code !== undefined
+      ? problem
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `Retry-After` (segundos) do 429 — header exposto pelo CORS no contrato (§3). */
+function retryAfterFromHeader(response: Response): number | null {
+  const raw = response.headers.get('Retry-After');
+  if (raw === null) {
+    return null;
+  }
+  const seconds = Number.parseInt(raw, 10);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
+async function assertOk(response: Response): Promise<void> {
+  if (response.ok) {
+    return;
+  }
+  if (response.status === 401 && currentCredentials !== null && onUnauthorized !== null) {
+    onUnauthorized();
+  }
+  const problem = await parseProblem(response);
+  // O header Retry-After é a fonte canônica do 429 (§7); o campo do corpo é fallback.
+  const retryAfterSeconds = retryAfterFromHeader(response);
+  const enriched =
+    response.status === 429 && retryAfterSeconds !== null
+      ? { ...(problem ?? {}), retryAfterSeconds: problem?.retryAfterSeconds ?? retryAfterSeconds }
+      : problem;
+  throw new ApiError(response.status, enriched);
+}
+
+/** Retry-After do 429 (rate limit), em segundos. */
+export function retryAfterOf(error: unknown): number | null {
+  if (error instanceof ApiError && error.status === 429 && error.problem !== null) {
+    const seconds = error.problem.retryAfterSeconds;
+    return typeof seconds === 'number' ? seconds : null;
+  }
+  return null;
+}
+
 function toAccount(value: unknown): Account | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { id, name, currency, type } = value;
+  const { id, name, currency, type, balanceCents } = value;
   if (typeof id !== 'string' || typeof name !== 'string') {
     return null;
   }
@@ -111,6 +155,10 @@ function toAccount(value: unknown): Account | null {
     name,
     currency: typeof currency === 'string' ? currency : '',
     type: typeof type === 'string' ? type : '',
+    // §6.1: `balanceCents` vem em cada item de GET /accounts, inclusive 0. Um backend
+    // anterior ao contrato omite o campo; nesse caso a tela mostra "—" em vez de mentir.
+    balanceCents:
+      typeof balanceCents === 'number' && Number.isSafeInteger(balanceCents) ? balanceCents : null,
   };
 }
 
@@ -130,7 +178,7 @@ export async function login(credentials: Credentials): Promise<void> {
   await assertOk(response);
 }
 
-/** GET /accounts?page&size — paginação OFFSET. Fora da faixa o backend responde 400. */
+/** GET /accounts?page&size — paginação OFFSET com saldo derivado por item (§6.1). */
 export async function fetchAccountPage(page: number, size: number): Promise<AccountPage> {
   const response = await fetch(url(`/accounts?page=${page}&size=${size}`), {
     headers: authorizationHeader(),
@@ -153,7 +201,9 @@ function toDirection(value: unknown): 'DEBIT' | 'CREDIT' | null {
   return value === 'DEBIT' || value === 'CREDIT' ? value : null;
 }
 
-function toEntry(value: unknown): { id: string; accountId: string; direction: 'DEBIT' | 'CREDIT'; amountCents: number } | null {
+function toEntry(
+  value: unknown,
+): { id: string; accountId: string; direction: 'DEBIT' | 'CREDIT'; amountCents: number } | null {
   if (!isRecord(value) || !isUuid(value.accountId) || typeof value.amountCents !== 'number') {
     return null;
   }
@@ -164,11 +214,20 @@ function toEntry(value: unknown): { id: string; accountId: string; direction: 'D
   return { id: value.id, accountId: value.accountId, direction, amountCents: value.amountCents };
 }
 
-function toTransaction(value: unknown): TransactionPage['items'][number] | null {
-  if (!isRecord(value) || !isUuid(value.id) || typeof value.occurredAt !== 'string' || !Array.isArray(value.entries)) {
+type Entry = NonNullable<ReturnType<typeof toEntry>>;
+
+function toTransaction(value: unknown): Transaction | null {
+  if (
+    !isRecord(value) ||
+    !isUuid(value.id) ||
+    typeof value.occurredAt !== 'string' ||
+    !Array.isArray(value.entries)
+  ) {
     return null;
   }
-  const entries = value.entries.map(toEntry).filter((entry): entry is NonNullable<ReturnType<typeof toEntry>> => entry !== null);
+  const entries = value.entries
+    .map(toEntry)
+    .filter((entry): entry is Entry => entry !== null);
   return {
     id: value.id,
     occurredAt: value.occurredAt,
@@ -178,8 +237,8 @@ function toTransaction(value: unknown): TransactionPage['items'][number] | null 
 }
 
 /**
- * GET /transactions?cursor&limit&accountId — keyset, ordem desc por occurred_at.
- * nextCursor é null tanto quando o campo não veio (fim do extrato) quanto quando veio vazio.
+ * GET /transactions?cursor&limit&accountId — keyset, ordem desc por occurred_at (§6.4).
+ * `nextCursor` ausente = fim do extrato (o campo é omitido, não vem null).
  */
 export async function fetchTransactions(options: {
   cursor?: string | null;
@@ -205,21 +264,57 @@ export async function fetchTransactions(options: {
   if (!isRecord(body) || !Array.isArray(body.items)) {
     throw new Error('GET /transactions não devolveu o envelope esperado');
   }
-  const items = body.items.map(toTransaction).filter((tx): tx is NonNullable<ReturnType<typeof toTransaction>> => tx !== null);
-  const nextCursor = typeof body.nextCursor === 'string' && body.nextCursor.length > 0 ? body.nextCursor : null;
+  const items = body.items
+    .map(toTransaction)
+    .filter((tx): tx is Transaction => tx !== null);
+  const nextCursor =
+    typeof body.nextCursor === 'string' && body.nextCursor.length > 0 ? body.nextCursor : null;
   return { items, nextCursor };
 }
 
-/**
- * POST /transactions/suggest-account. Nunca grava. Erro de rede e 4xx/5xx são
- * resultados esperados da tela.
- */
-export type SuggestionOutcome =
-  | { kind: 'ok'; accountId: string | null; confidence: number }
-  | { kind: 'network' }
-  | { kind: 'http'; status: number };
+/** Resultado de POST /transactions: 201 gravado agora, 200 repetição idempotente (§6.5). */
+export type PostTransactionResult = {
+  /** 201 ou 200 — qualquer outro status vira `ApiError`. */
+  status: number;
+  /** `true` quando o backend devolveu a transação original de uma chave repetida. */
+  replayed: boolean;
+  transaction: Transaction | null;
+};
 
-export async function suggestAccount(description: string): Promise<SuggestionOutcome> {
+/**
+ * POST /transactions — grava a transação e os lançamentos atomicamente.
+ *
+ * A `Idempotency-Key` é obrigatória (§6.5) e quem a gera é este front. O corpo é enviado
+ * EXATAMENTE como montado: `description` sem trim, porque a identidade da idempotência
+ * compara os bytes; um retry precisa repetir o mesmo corpo e a mesma chave.
+ */
+export async function postTransaction(
+  request: TransactionRequest,
+  idempotencyKey: string,
+): Promise<PostTransactionResult> {
+  const response = await fetch(url('/transactions'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': idempotencyKey,
+      ...authorizationHeader(),
+    },
+    body: JSON.stringify(request),
+  });
+  await assertOk(response);
+  const body: unknown = await readJson(response);
+  return {
+    status: response.status,
+    replayed: response.status === 200,
+    transaction: toTransaction(body),
+  };
+}
+
+/**
+ * POST /transactions/suggest-account (§6.6). Consulta, não grava. Erro de rede e
+ * 4xx/5xx são resultados esperados da tela e NÃO bloqueiam o formulário.
+ */
+export async function suggestAccount(description: string): Promise<SuggestOutcome> {
   let response: Response;
   try {
     response = await fetch(url('/transactions/suggest-account'), {
@@ -230,16 +325,21 @@ export async function suggestAccount(description: string): Promise<SuggestionOut
   } catch {
     return { kind: 'network' };
   }
+
   if (!response.ok) {
-    return { kind: 'http', status: response.status };
+    if (response.status === 401 && currentCredentials !== null && onUnauthorized !== null) {
+      onUnauthorized();
+    }
+    const problem = await parseProblem(response);
+    return { kind: 'http', status: response.status, code: problem?.code ?? null };
   }
+
   const body: unknown = await readJson(response);
-  if (!isRecord(body) || typeof body.confidence !== 'number') {
-    return { kind: 'http', status: response.status };
-  }
-  return {
-    kind: 'ok',
-    accountId: isUuid(body.accountId) ? body.accountId : null,
-    confidence: body.confidence,
-  };
+  const parsed: SuggestionBody | null = isRecord(body)
+    ? {
+        accountId: body.accountId,
+        confidence: body.confidence,
+      }
+    : null;
+  return { kind: 'ok', body: parsed };
 }

@@ -226,6 +226,90 @@ class TransactionListingEndToEndTest {
     assertTrue(second.body().contains("\"Mercado\""), second.body());
   }
 
+  /**
+   * {@code GET /accounts} traz o saldo derivado de cada conta.
+   *
+   * <p>Ponta a ponta de propósito: prova a composição (aplicação + leitura em lote do ledger) e
+   * o campo no JSON. Os dois saldos são escritos à mão no cenário: a conta de ativo fica com
+   * {@code 1.000} de débito e {@code 400} de crédito, logo {@code 600}; a de receita recebe
+   * {@code 600} de crédito, logo {@code 600} também (lado normal é crédito). A conta sem
+   * lançamento vale {@code 0}.
+   */
+  @Test
+  void accountsListingCarriesTheDerivedBalanceOfEachAccount() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var checking = anAccount("Conta Corrente", "ASSET");
+    var revenue = anAccount("Conta Receita", "REVENUE");
+    var expense = anAccount("Despesa", "EXPENSE");
+    var untouched = anAccount("Conta Vazia", "LIABILITY");
+
+    // 1ª: checking DÉBITO 1000 contra receita CRÉDITO 1000 -> checking 1000, receita 1000.
+    assertEquals(201, postPair("pix", checking, revenue, 1000, "e2e-saldo-1").statusCode());
+    // 2ª: despesa DÉBITO 400 contra checking CRÉDITO 400 -> despesa 400, checking 600.
+    assertEquals(201, postPair("ajuste", expense, checking, 400, "e2e-saldo-2").statusCode());
+
+    var response = get("/accounts?page=0&size=10");
+
+    assertEquals(200, response.statusCode(), response.body());
+    assertEquals(600, balanceOfAccountIn(response.body(), checking), response.body());
+    assertEquals(1000, balanceOfAccountIn(response.body(), revenue), response.body());
+    assertEquals(400, balanceOfAccountIn(response.body(), expense), response.body());
+    assertEquals(0, balanceOfAccountIn(response.body(), untouched), response.body());
+  }
+
+  /**
+   * O saldo do item da listagem é o mesmo de {@code /balance}, e não um número calculado na
+   * borda: os dois caminhos precisam concordar para o front nunca mostrar dois valores.
+   */
+  @Test
+  void listingBalanceAgreesWithTheBalanceEndpoint() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var checking = anAccount("Conta Corrente", "ASSET");
+    var revenue = anAccount("Conta Receita", "REVENUE");
+    assertEquals(201, post("pix", checking, revenue, "e2e-saldo-paridade").statusCode());
+
+    var listing = get("/accounts?page=0&size=10").body();
+    var single = get("/accounts/" + checking + "/balance").body();
+
+    var fromListing = balanceOfAccountIn(listing, checking);
+    var fromEndpoint = Long.parseLong(valueOf(single, "\"balanceCents\":(-?\\d+)"));
+    assertEquals(fromEndpoint, fromListing,
+            "lista e /balance precisam devolver o mesmo saldo: " + listing + " / " + single);
+    assertEquals(1000, fromListing);
+  }
+
+  /**
+   * Saldo de uma conta no JSON da listagem, lido pela posição fixa dos campos do item
+   * ({@code id, name, currency, type, balanceCents}) — o record é a fonte dessa ordem.
+   */
+  private static long balanceOfAccountIn(String body, UUID accountId) {
+    return Long.parseLong(valueOf(body,
+            "\"id\":\"" + accountId + "\"\\s*,\\s*\"name\":\"[^\"]*\"\\s*,\\s*"
+                    + "\"currency\":\"[^\"]*\"\\s*,\\s*\"type\":\"[^\"]*\"\\s*,\\s*"
+                    + "\"balanceCents\":(-?\\d+)"));
+  }
+
+  private static String valueOf(String body, String regex) {
+    var matcher = Pattern.compile(regex).matcher(body);
+    assertTrue(matcher.find(), "padrão não encontrado no corpo: " + regex + " | " + body);
+    return matcher.group(1);
+  }
+
+  /** Lança {@code debit} a débito e {@code credit} a crédito, com o valor informado. */
+  private HttpResponse<String> postPair(String description, UUID debit, UUID credit, long cents,
+                                        String key) throws Exception {
+    var body = """
+            {"description":"%s","entries":[
+              {"accountId":"%s","direction":"DEBIT","amountCents":%d},
+              {"accountId":"%s","direction":"CREDIT","amountCents":%d}]}
+            """.formatted(description, debit, cents, credit, cents);
+    return http.send(request("/transactions")
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", key)
+            .POST(HttpRequest.BodyPublishers.ofString(body))
+            .build(), HttpResponse.BodyHandlers.ofString());
+  }
+
   private List<String> counts() {
     return List.of(
             "SELECT count(*) FROM account",

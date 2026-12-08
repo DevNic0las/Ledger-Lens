@@ -5,7 +5,9 @@ import com.github.devnic0las.ledgerlens.ledger.application.ListTransactionsServi
 import com.github.devnic0las.ledgerlens.ledger.application.PostTransactionService;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.AccountsNotFoundException;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.IdempotencyConflictException;
-import com.github.devnic0las.ledgerlens.ledger.domain.exception.InvalidTransactionException;
+import com.github.devnic0las.ledgerlens.ledger.domain.exception.InvalidEntryException;
+import com.github.devnic0las.ledgerlens.ledger.domain.exception.TooFewEntriesException;
+import com.github.devnic0las.ledgerlens.ledger.domain.exception.UnbalancedTransactionException;
 import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -71,7 +73,9 @@ class TransactionControllerTest {
             .andExpect(status().isConflict())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
             .andExpect(jsonPath("$.status").value(409))
-            .andExpect(jsonPath("$.title").value("Idempotency key conflict"));
+            .andExpect(jsonPath("$.title").value("Idempotency key conflict"))
+            .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_CONFLICT"))
+            .andExpect(jsonPath("$.message").value("chave reutilizada"));
   }
 
   /** A resposta precisa listar QUAIS ids faltam, não só dizer que faltou conta. */
@@ -87,13 +91,16 @@ class TransactionControllerTest {
             .andExpect(status().isUnprocessableEntity())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
             .andExpect(jsonPath("$.status").value(422))
+            .andExpect(jsonPath("$.code").value("TRANSACTION_ACCOUNT_NOT_FOUND"))
+            .andExpect(jsonPath("$.message")
+                    .value("Some accounts referenced by the transaction do not exist"))
             .andExpect(jsonPath("$.missingAccountIds[0]").value(missing.toString()));
   }
 
   /** Regra contábil violada é pedido interpretável: 422, não 400. */
   @Test
   void unbalancedTransactionBecomes422() throws Exception {
-    when(service.post(any())).thenThrow(new InvalidTransactionException("Transaction is unbalanced"));
+    when(service.post(any())).thenThrow(new UnbalancedTransactionException());
 
     mvc.perform(post("/transactions")
                     .header("Idempotency-Key", IDEMPOTENCY_KEY)
@@ -101,7 +108,41 @@ class TransactionControllerTest {
                     .content(BODY))
             .andExpect(status().isUnprocessableEntity())
             .andExpect(jsonPath("$.status").value(422))
-            .andExpect(jsonPath("$.title").value("Business rule violated"));
+            .andExpect(jsonPath("$.title").value("Business rule violated"))
+            .andExpect(jsonPath("$.code").value("TRANSACTION_UNBALANCED"))
+            .andExpect(jsonPath("$.message").value("Transaction is unbalanced"));
+  }
+
+  /**
+   * Menos de dois lançamentos é 422 com code próprio: é outra violação, e o front precisa
+   * distinguir "faltou lado" de "não fecha" sem interpretar texto.
+   */
+  @Test
+  void tooFewEntriesBecomes422WithItsOwnCode() throws Exception {
+    when(service.post(any())).thenThrow(new TooFewEntriesException());
+
+    mvc.perform(post("/transactions")
+                    .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(BODY))
+            .andExpect(status().isUnprocessableEntity())
+            .andExpect(jsonPath("$.status").value(422))
+            .andExpect(jsonPath("$.code").value("TRANSACTION_TOO_FEW_ENTRIES"))
+            .andExpect(jsonPath("$.message").value("Transaction must have at least two entries"));
+  }
+
+  /** Valor não positivo é 422 com code próprio, não o mesmo code de desbalanceada. */
+  @Test
+  void nonPositiveEntryAmountBecomes422WithItsOwnCode() throws Exception {
+    when(service.post(any())).thenThrow(new InvalidEntryException("Amount must be positive"));
+
+    mvc.perform(post("/transactions")
+                    .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(BODY))
+            .andExpect(status().isUnprocessableEntity())
+            .andExpect(jsonPath("$.code").value("TRANSACTION_ENTRY_AMOUNT_NOT_POSITIVE"))
+            .andExpect(jsonPath("$.message").value("Amount must be positive"));
   }
 
   /**
@@ -135,7 +176,9 @@ class TransactionControllerTest {
                     .content(BODY))
             .andExpect(status().isBadRequest())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("MISSING_HEADER"))
+            .andExpect(jsonPath("$.message").value("Required header is missing: Idempotency-Key"));
 
     verifyNoInteractions(service);
   }
@@ -172,7 +215,8 @@ class TransactionControllerTest {
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{ \"description\": "))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("MALFORMED_REQUEST_BODY"));
 
     verifyNoInteractions(service);
   }
@@ -185,7 +229,9 @@ class TransactionControllerTest {
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{\"entries\": []}"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("INVALID_REQUEST_BODY"))
+            .andExpect(jsonPath("$.message").value("One or more fields are missing or invalid"));
 
     verifyNoInteractions(service);
   }

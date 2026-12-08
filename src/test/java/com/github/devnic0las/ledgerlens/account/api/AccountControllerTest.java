@@ -1,10 +1,11 @@
 package com.github.devnic0las.ledgerlens.account.api;
 
 import com.github.devnic0las.ledgerlens.account.application.AccountBalanceService;
+import com.github.devnic0las.ledgerlens.account.application.AccountPageWithBalances;
 import com.github.devnic0las.ledgerlens.account.application.AccountQueryService;
+import com.github.devnic0las.ledgerlens.account.application.AccountWithBalance;
 import com.github.devnic0las.ledgerlens.account.application.CreateAccountService;
 import com.github.devnic0las.ledgerlens.account.domain.Account;
-import com.github.devnic0las.ledgerlens.account.domain.AccountPage;
 import com.github.devnic0las.ledgerlens.account.domain.AccountType;
 import com.github.devnic0las.ledgerlens.account.domain.exception.AccountAlreadyExistsException;
 import com.github.devnic0las.ledgerlens.account.domain.exception.AccountNotFoundException;
@@ -75,7 +76,8 @@ class AccountControllerTest {
             .andExpect(status().isConflict())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
             .andExpect(jsonPath("$.status").value(409))
-            .andExpect(jsonPath("$.title").value("Account already exists"));
+            .andExpect(jsonPath("$.title").value("Account already exists"))
+            .andExpect(jsonPath("$.code").value("ACCOUNT_ALREADY_EXISTS"));
   }
 
   @Test
@@ -118,30 +120,62 @@ class AccountControllerTest {
   // ---------- GET /accounts ----------
 
   @Test
-  void listsAccountsInAnEnvelopeWithTheTotal() throws Exception {
-    when(queryService.findPage(0, AccountController.DEFAULT_PAGE_SIZE)).thenReturn(new AccountPage(
-            List.of(
-                    new Account(ACCOUNT_ID, "Conta Corrente", "BRL", AccountType.ASSET),
-                    new Account(UUID.fromString("22222222-2222-2222-2222-222222222222"),
-                            "Conta Receita", "USD", AccountType.REVENUE)),
-            2));
+  void listsAccountsInAnEnvelopeWithTheTotalAndEachBalance() throws Exception {
+    when(queryService.findPageWithBalances(0, AccountController.DEFAULT_PAGE_SIZE))
+            .thenReturn(new AccountPageWithBalances(
+                    List.of(
+                            new AccountWithBalance(
+                                    new Account(ACCOUNT_ID, "Conta Corrente", "BRL", AccountType.ASSET),
+                                    10_000),
+                            new AccountWithBalance(
+                                    new Account(UUID.fromString("22222222-2222-2222-2222-222222222222"),
+                                            "Conta Receita", "USD", AccountType.REVENUE),
+                                    -2_500)),
+                    2));
 
     mvc.perform(get("/accounts"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.items.length()").value(2))
             .andExpect(jsonPath("$.items[0].id").value(ACCOUNT_ID.toString()))
             .andExpect(jsonPath("$.items[0].name").value("Conta Corrente"))
+            .andExpect(jsonPath("$.items[0].balanceCents").value(10_000))
             .andExpect(jsonPath("$.items[1].currency").value("USD"))
+            // Saldo pode ser negativo: o ledger não esconde saldo invertido.
+            .andExpect(jsonPath("$.items[1].balanceCents").value(-2_500))
             .andExpect(jsonPath("$.page").value(0))
             .andExpect(jsonPath("$.size").value(AccountController.DEFAULT_PAGE_SIZE))
             .andExpect(jsonPath("$.total").value(2));
   }
 
+  /**
+   * {@code balanceCents} existe só na listagem. {@code POST /accounts} e
+   * {@code GET /accounts/{id}} mantêm o contrato antigo, sem saldo.
+   */
+  @Test
+  void balanceIsOnlyInTheListingNotInTheAccountOrCreationResponse() throws Exception {
+    when(createService.create(any())).thenReturn(
+            new Account(ACCOUNT_ID, "Conta Corrente", "BRL", AccountType.ASSET));
+    when(queryService.findById(ACCOUNT_ID))
+            .thenReturn(new Account(ACCOUNT_ID, "Conta Corrente", "BRL", AccountType.ASSET));
+
+    mvc.perform(post("/accounts")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"name":"Conta Corrente","currency":"BRL","type":"ASSET"}
+                            """))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.balanceCents").doesNotExist());
+
+    mvc.perform(get("/accounts/{id}", ACCOUNT_ID))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.balanceCents").doesNotExist());
+  }
+
   /** Lista vazia é 200 com `items: []`, não 404: o recurso é a coleção, e ela existe vazia. */
   @Test
   void emptyListIs200WithEmptyItems() throws Exception {
-    when(queryService.findPage(0, AccountController.DEFAULT_PAGE_SIZE))
-            .thenReturn(new AccountPage(List.of(), 0));
+    when(queryService.findPageWithBalances(0, AccountController.DEFAULT_PAGE_SIZE))
+            .thenReturn(new AccountPageWithBalances(List.of(), 0));
 
     mvc.perform(get("/accounts"))
             .andExpect(status().isOk())
@@ -152,7 +186,8 @@ class AccountControllerTest {
 
   @Test
   void translatesPageAndSizeIntoAnOffset() throws Exception {
-    when(queryService.findPage(20, 10)).thenReturn(new AccountPage(List.of(), 0));
+    when(queryService.findPageWithBalances(20, 10))
+            .thenReturn(new AccountPageWithBalances(List.of(), 0));
 
     mvc.perform(get("/accounts").param("page", "2").param("size", "10"))
             .andExpect(status().isOk())
@@ -165,14 +200,16 @@ class AccountControllerTest {
     mvc.perform(get("/accounts").param("page", "-1"))
             .andExpect(status().isBadRequest())
             .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
-            .andExpect(jsonPath("$.title").value("Invalid pagination"));
+            .andExpect(jsonPath("$.title").value("Invalid pagination"))
+            .andExpect(jsonPath("$.code").value("INVALID_PAGINATION"));
   }
 
   @Test
   void rejectsSizeAboveTheCeiling() throws Exception {
     mvc.perform(get("/accounts").param("size", "201"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.title").value("Invalid pagination"));
+            .andExpect(jsonPath("$.title").value("Invalid pagination"))
+            .andExpect(jsonPath("$.code").value("INVALID_PAGINATION"));
   }
 
   @Test
@@ -204,14 +241,17 @@ class AccountControllerTest {
             .andExpect(status().isNotFound())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
             .andExpect(jsonPath("$.status").value(404))
-            .andExpect(jsonPath("$.title").value("Account not found"));
+            .andExpect(jsonPath("$.title").value("Account not found"))
+            .andExpect(jsonPath("$.code").value("ACCOUNT_NOT_FOUND"));
   }
 
   @Test
   void getMalformedUuidBecomes400() throws Exception {
     mvc.perform(get("/accounts/{id}", "nao-e-uuid"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"))
+            .andExpect(jsonPath("$.message").value("Parameter could not be converted: id"));
   }
 
   // ---------- GET /accounts/{id}/balance ----------
@@ -234,13 +274,15 @@ class AccountControllerTest {
     mvc.perform(get("/accounts/{id}/balance", ACCOUNT_ID))
             .andExpect(status().isNotFound())
             .andExpect(jsonPath("$.status").value(404))
-            .andExpect(jsonPath("$.title").value("Account not found"));
+            .andExpect(jsonPath("$.title").value("Account not found"))
+            .andExpect(jsonPath("$.code").value("ACCOUNT_NOT_FOUND"));
   }
 
   @Test
   void balanceMalformedUuidBecomes400() throws Exception {
     mvc.perform(get("/accounts/{id}/balance", "nao-e-uuid"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"));
   }
 }
