@@ -116,7 +116,7 @@ O datasource é o único obrigatório se você sair do default. As do sugeridor 
 | `LEDGERLENS_SUGGESTER_TIMEOUT_MS` | `10000` | tempo máximo da chamada; estourar é `502`, não `500` |
 | `LEDGERLENS_SUGGESTER_MAX_CANDIDATES` | `30` | quantas contas vão no prompt |
 | `DEMO_USER` / `DEMO_PASSWORD` | **sem default** | usuário único do HTTP Basic; ausentes, a aplicação **não sobe** |
-| `RATE_LIMIT_SUGGEST_PER_MINUTE` | `5` | cota de `POST /transactions/suggest-account`, por IP |
+| `RATE_LIMIT_SUGGEST_PER_MINUTE` | `5` | cota de `POST /transactions/suggest-account`, por IP. **Na demo pública use `30`** (ver abaixo) |
 | `RATE_LIMIT_DEFAULT_PER_MINUTE` | `60` | cota dos demais endpoints, por IP |
 | `RATE_LIMIT_BUCKET_TTL` | `10m` | tempo sem uso até o balde do IP sair do cache |
 | `RATE_LIMIT_MAX_BUCKETS` | `10000` | teto de baldes em memória |
@@ -179,8 +179,25 @@ baldes sem uso em 10 minutos e tem teto de 10.000:
 | demais endpoints | 60 / min | por IP |
 | `/actuator/health` | sem limite | — |
 
-Ao estourar, a resposta é `429` em `problem+json` com o header `Retry-After` em segundos. As
-duas categorias têm baldes independentes: gastar o extrato não consome a cota de sugestão.
+Ao estourar, a resposta é `429` em `problem+json` com o header `Retry-After` em segundos e o
+campo `code: "RATE_LIMITED"` — o front decide por ele que precisa esperar, sem interpretar
+texto. As duas categorias têm baldes independentes: gastar o extrato não consome a cota de
+sugestão. Preflight `OPTIONS` não consome cota, e `/actuator/health` fica fora do limite.
+
+**Valor recomendado para a demo: `RATE_LIMIT_SUGGEST_PER_MINUTE=30`.** O default versionado
+continua `5` de propósito: o endpoint gasta token de provedor externo, e um laço acidental de
+qualquer cliente custaria caro. Numa demonstração ao vivo, porém, 5/min aperta — a tela sugere
+uma conta por descrição digitada, e uma sequência de tentativas com debounce já chega perto do
+teto. `30` dá folga para a sessão de demo e continua protegendo o provedor. Configure no
+ambiente do Render:
+
+```bash
+RATE_LIMIT_SUGGEST_PER_MINUTE=30
+```
+
+A cota geral de `60/min` cobre com folga a sequência normal da tela (1 sugestão + ~10 listagens
++ 2 postagens), e é provada em `DemoFlowRateLimitTest`, que roda com **as cotas padrão** e não
+com cotas reduzidas.
 
 **IP real atrás do proxy.** `application.yaml` liga `server.forward-headers-strategy: framework`
 porque o Render termina TLS num proxy e encaminha `X-Forwarded-For`. Com essa configuração o
@@ -216,7 +233,7 @@ Origens liberadas recebem `Access-Control-Allow-Headers` com `Authorization`,
 ./mvnw -B verify
 ```
 
-Resultado nesta inspeção: **299 testes, 0 falhas, `BUILD SUCCESS`**.
+Resultado nesta inspeção: **324 testes, 0 falhas, `BUILD SUCCESS`**.
 
 | Classe | Testes | O que prova |
 |--------|-------:|-------------|
@@ -228,7 +245,7 @@ Resultado nesta inspeção: **299 testes, 0 falhas, `BUILD SUCCESS`**.
 | `PostTransactionServiceTest` | 10 | Caso de uso: validação de contas, `POSTED`/`DUPLICATE`, conflito, atomicidade |
 | `AccountBalanceServiceTest` | 3 | Saldo pela aplicação e 404 na conta inexistente |
 | `AccountBalanceServiceErrorTest` | 3 | Falha de infraestrutura propaga e não vira 404 |
-| `AccountQueryServiceTest` | 4 | `findById`/`findAll` contra Postgres; ausência vira 404, lista vazia não |
+| `AccountQueryServiceTest` | 8 | `findById`/`findAll` contra Postgres; ausência vira 404, lista vazia não; página com saldo composto (inclusive 0 e negativo) |
 | `SuggestionTest` | 5 | `confidence` em `[0,1]`: aceita as bordas, recusa fora, recusa `NaN` |
 | `KeywordAccountSuggesterTest` | 8 | Casamento por palavra, sem caixa/acento, e desempate determinístico (nome, depois id) independente da ordem de entrada |
 | `CandidateAccountSelectorTest` | 10 | Corte em 30 contas, casadas primeiro, ordem determinística, palavra curta não promove |
@@ -237,8 +254,10 @@ Resultado nesta inspeção: **299 testes, 0 falhas, `BUILD SUCCESS`**.
 | `SuggesterConfigurationTest` | 6 | Sem chave ⇒ fake; chave em branco ⇒ fake; com chave ⇒ HTTP; path e limite vêm da propriedade |
 | `AccountSuggestionControllerTest` | 10 | `POST /transactions/suggest-account`: 200 com sugestão, 200 vazio, 400 (branco, ausente, 201 caracteres, JSON torto), 502 sem vazar interno |
 | `AccountSuggestionEndToEndTest` | 6 | Servidor + Postgres reais; conta sugerida existe no banco, o corte de candidatas vale na borda e a contagem das 3 tabelas não muda |
-| `TransactionControllerTest` | 9 | Tradução de exceção para 201/200/409/422/400 |
-| `AccountControllerTest` | 17 | `POST /accounts` (201/409/400), `GET /accounts` (200), `GET /accounts/{id}` (200/404/400), `GET /accounts/{id}/balance` (200/404/400) |
+| `TransactionControllerTest` | 11 | Tradução de exceção para 201/200/409/422/400, agora com `code` e `message` |
+| `AccountControllerTest` | 18 | `POST /accounts` (201/409/400), `GET /accounts` (200, com `balanceCents`), `GET /accounts/{id}` (200/404/400), `GET /accounts/{id}/balance` (200/404/400) |
+| `JdbcLedgerRepositoryAccountBalancesTest` | 5 | Saldo em lote para a listagem: 5 tipos de conta, conta sem lançamento = 0, paridade com `balanceOf`, 1 query por página (não 1+N) |
+| `DemoFlowRateLimitTest` | 2 | Cotas **padrão**: 1 sugestão + 10 GETs + 2 POSTs sem 429; estouro traz `code: RATE_LIMITED` + `Retry-After` |
 | `ApiEndToEndTest` | 8 | Servidor + Postgres reais: criação e leitura de conta seguindo o `Location`, `500` sem detalhe interno, idempotência, 409, 422, 400, 404 |
 | `TransactionListingIndexTest` | 3 | O índice `(occurred_at DESC, id DESC)` existe e o planner o usa no keyset |
 | `EntryOccurredAtTest` | 4 | `entry.occurred_at` sincronizado pelo banco; valor divergente é corrigido |
@@ -247,7 +266,7 @@ Resultado nesta inspeção: **299 testes, 0 falhas, `BUILD SUCCESS`**.
 | `JdbcLedgerRepositoryQueryCountTest` | 2 | Página cheia custa 2 queries, não 1+N (medido no datasource) |
 | `JdbcAccountRepositoryPaginationTest` | 4 | `OFFSET` de contas: total, página além do fim, ordem total |
 | `TransactionListingControllerTest` | 17 | `GET /transactions`: default, cursor opaco, `limit`, `400` |
-| `TransactionListingEndToEndTest` | 9 | Extrato e envelope de contas pela borda HTTP real |
+| `TransactionListingEndToEndTest` | 11 | Extrato e envelope de contas pela borda HTTP real, incluindo `balanceCents` por conta e paridade com `/balance` |
 | `ProblemDetailsEndToEndTest` | 5 | 405/415/406/rota inexistente em `problem+json`; `500` no formato legado e sem vazar interno |
 | `SuggestionHoldsNoTransactionTest` | 2 | Leitura das candidatas dentro da transação; chamada ao provedor fora dela |
 | `CreateAccountCommandTest` | 4 | Id gerado no servidor, campos obrigatórios, formato delegado ao domínio |
@@ -262,25 +281,51 @@ Endpoints da etapa 4:
 | Endpoint | Respostas |
 |----------|-----------|
 | `POST /accounts` | `201` criada (devolve o `id` gerado e `Location: /accounts/{id}`) · `409` já existe `(name, currency)` · `400` corpo inválido (campo ausente, moeda fora de `[A-Z]{3}`, `type` desconhecido) |
-| `GET /accounts` | `200` com envelope `{items, page, size, total}`, ordenado por `name` e `currency` · lista vazia é `{"items":[],"total":0}` com `200`, não `404` · `400` para `page`/`size` fora da faixa |
+| `GET /accounts` | `200` com envelope `{items, page, size, total}`, ordenado por `name` e `currency`, e **cada item traz `balanceCents`** (saldo derivado) · lista vazia é `{"items":[],"total":0}` com `200`, não `404` · `400` para `page`/`size` fora da faixa |
 | `GET /accounts/{id}` | `200` com a conta · `404` conta inexistente · `400` id que não é UUID |
 | `GET /accounts/{id}/balance` | `200` com `balanceCents` · `404` conta inexistente · `400` id que não é UUID |
-| `POST /transactions` | `201` gravado · `200` duplicata (devolve a original) · `409` chave com conteúdo diferente · `422` regra violada (desbalanceada, conta inexistente, valor ≤ 0) · `400` pedido malformado ou sem `Idempotency-Key` |
+| `POST /transactions` | `201` gravado · `200` duplicata (devolve a original) · `409` chave com conteúdo diferente · `422` regra violada (desbalanceada, conta inexistente, valor ≤ 0; cada caso com `code` próprio) · `400` pedido malformado ou sem `Idempotency-Key` |
 | `GET /transactions` | `200` com `{items, nextCursor}` paginado por keyset · `?accountId=` filtra o extrato de uma conta · `400` para `limit` fora de `[1,100]` ou `cursor` inválido · `404` para `accountId` inexistente |
 | `GET /actuator/health` | `200 {"status":"UP"}` |
 | `GET /v3/api-docs` | `200`, agora com os paths reais |
 | qualquer endpoint | `500` erro inesperado (bug, estado impossível) · corpo sem detalhe interno: sem stack trace, sem nome de exceção, sem mensagem de código |
 
-Erros usam RFC 9457 (`application/problem+json`). Isso inclui os erros que **nenhum** handler
-nosso trata — 405, 415, 406 e rota inexistente —, porque `spring.mvc.problemdetails.enabled`
-está ligado em `application.yaml`. O default do Boot é `false`; sem essa linha, esses erros
+Erros usam RFC 9457 (`application/problem+json`) **mais dois campos estáveis**: `code` e
+`message`. O front decide por `code`, nunca por texto; `message` é o texto legível e hoje
+espelha `detail`. O vocabulário é fechado e vive em `ErrorCode`:
+
+| `code` | Status | Quando |
+|---|---|---|
+| `UNAUTHORIZED` | `401` | credencial ausente ou inválida |
+| `ACCOUNT_NOT_FOUND` | `404` | conta inexistente (leitura, saldo ou filtro do extrato) |
+| `ACCOUNT_ALREADY_EXISTS` | `409` | `(name, currency)` já existente |
+| `IDEMPOTENCY_KEY_CONFLICT` | `409` | mesma chave com conteúdo diferente |
+| `TRANSACTION_TOO_FEW_ENTRIES` | `422` | menos de 2 lançamentos |
+| `TRANSACTION_UNBALANCED` | `422` | débitos ≠ créditos |
+| `TRANSACTION_ENTRY_AMOUNT_NOT_POSITIVE` | `422` | `amountCents <= 0` |
+| `TRANSACTION_ACCOUNT_NOT_FOUND` | `422` | conta citada na transação não existe (traz `missingAccountIds`) |
+| `SUGGESTION_PROVIDER_UNAVAILABLE` | `502` | falha do provedor de sugestão |
+| `INVALID_REQUEST_BODY` | `400` | campo ausente/branco, lista vazia |
+| `MALFORMED_REQUEST_BODY` | `400` | JSON malformado ou tipo inválido |
+| `MISSING_HEADER` | `400` | falta `Idempotency-Key` |
+| `INVALID_PARAMETER` | `400` | parâmetro que não converte (ex.: id não-UUID) |
+| `INVALID_CURSOR` | `400` | cursor ilegível |
+| `INVALID_PAGINATION` | `400` | `page`/`size`/`limit` fora da faixa |
+| `RATE_LIMITED` | `429` | cota estourada (traz `retryAfterSeconds`) |
+
+O contrato completo, com exemplo de corpo para cada caso, está em
+[`docs/api-contract.md`](docs/api-contract.md). Erros que **nenhum** handler nosso trata — 405,
+415, 406 e rota inexistente — saem em `problem+json` **sem** `code`, porque
+`spring.mvc.problemdetails.enabled` está ligado em `application.yaml`; nesses o cliente decide
+pelo status. O default do Boot é `false`; sem essa linha, esses erros
 saem no formato legado (`timestamp/error/path`) em `application/json`, mesmo com os handlers de
 negócio funcionando. Os dois lados são provados em `ProblemDetailsEndToEndTest`.
 
 A única exceção é o `500`, que vem do tratamento padrão do Spring e não de um handler nosso: o
-corpo é `{"timestamp":...,"status":500,"error":"Internal Server Error","path":...}`, sem
-`detail` e sem `message` — nada de stack trace, nome de classe ou mensagem de exceção. A
-propriedade acima **não** muda esse caso: erro não tratado vai para o `BasicErrorController`,
+corpo é `{"timestamp":...,"status":500,"error":"Internal Server Error","path":...}` — sem
+`code`, sem `detail` e sem `message`, e nada de stack trace, nome de classe ou mensagem de
+exceção. A propriedade acima **não** muda esse caso: erro não tratado vai para o
+`BasicErrorController`,
 fora do handler que ela habilita, e o teste fixa esse formato de propósito. Isso é deliberado:
 não existe `@ExceptionHandler` para `IllegalArgumentException` genérico, porque transformar bug
 de programação em "o pedido do cliente está errado" (`422`) esconde o defeito. O caminho é
@@ -545,10 +590,14 @@ casos esconderia indisponibilidade atrás de sucesso.
 
 ```
 com.github.devnic0las.ledgerlens
+├── api                         ErrorCode (vocabulário fechado de `code`),
+│                               ApiProblems (fábrica de problem+json com code/message)
 ├── account/api                 AccountController (POST /accounts, GET /accounts,
 │                               GET /accounts/{id}, GET /accounts/{id}/balance)
 ├── account/application         CreateAccountService, CreateAccountCommand,
-│                               AccountQueryService, AccountBalanceService,
+│                               AccountQueryService (findPageWithBalances),
+│                               AccountBalanceService, AccountWithBalance,
+│                               AccountPageWithBalances,
 │                               AccountSuggestionService (limiar MIN_CONFIDENCE),
 │                               CandidateAccountReader (transação curta da leitura),
 │                               CandidateAccountSelector (corte do prompt)
@@ -565,7 +614,10 @@ com.github.devnic0las.ledgerlens
 ├── ledger/application          PostTransactionService, PostTransactionCommand
 ├── ledger/domain               Ledger, Transaction, Entry, Direction, PostResult,
 │                               LedgerRepository (porta), IdempotencyContent,
-│                               exception/IdempotencyConflictException
+│                               exception/{TooFewEntriesException,
+│                               UnbalancedTransactionException, InvalidTransactionException,
+│                               InvalidEntryException, IdempotencyConflictException,
+│                               AccountsNotFoundException}
 ├── ledger/infrastructure       JdbcLedgerRepository (adaptador JDBC)
 ├── security                    SecurityConfiguration (Basic auth stateless),
 │                               DemoCredentials (credencial sem default),
@@ -611,11 +663,14 @@ domínio — aceitável hoje, mas a resolver se um dos dois crescer.
 | 7 | IA: adaptador de modelo real | **FUNCIONAL com provedor real** — `HttpAccountSuggester` (chat completions), ativado por `LEDGERLENS_SUGGESTER_API_KEY`. Exercitado à mão contra a Hive em 03/12/2026 (9 contas, 9 descrições); a suíte continua sem rede e sem chave, falando com um `HttpServer` local |
 | 8 | IA: corte de candidatas | **CONCLUÍDA (corte)** — `CandidateAccountSelector` limita o prompt a 30 contas por padrão, priorizando as que casam com a descrição. O corte é em memória: a leitura ainda traz a tabela inteira |
 
-O que funciona hoje, pela API e contra o Postgres: criar e ler contas, postar transação com
-idempotência, consultar saldo derivado e sugerir conta por descrição — com o fake ou com um
-provedor real, se houver chave. Não há autenticação, estorno nem imutabilidade imposta pelo
-banco — ver limitações. As leituras são paginadas: o extrato por keyset (`nextCursor`) e a
-listagem de contas por `OFFSET` (`page`/`size` com `total`).
+O que funciona hoje, pela API e contra o Postgres: criar e ler contas (a listagem já traz o
+saldo derivado de cada uma), postar transação com idempotência, consultar saldo derivado e
+sugerir conta por descrição — com o fake ou com um provedor real, se houver chave. A API exige
+HTTP Basic e tem rate limit por IP; erros saem em RFC 9457 com `code` + `message`. Não há
+estorno nem imutabilidade imposta pelo banco — ver limitações. As leituras são paginadas: o
+extrato por keyset (`nextCursor`) e a listagem de contas por `OFFSET` (`page`/`size` com
+`total`). O contrato para consumidores está em
+[`docs/api-contract.md`](docs/api-contract.md).
 
 ## 6. Decisões e limitações
 
@@ -630,6 +685,29 @@ Decisões registradas que afetam o comportamento:
   100 não são iguais a um de 200.
 - **`PostResult` só tem `POSTED` e `DUPLICATE`.** Conteúdo divergente na mesma chave não é um
   resultado: é exceção (`IdempotencyConflictException`).
+- **As violações contábeis são duas exceções, não uma.** `TooFewEntriesException` ("menos de
+  dois lançamentos") e `UnbalancedTransactionException` ("débitos ≠ créditos") estendem
+  `InvalidTransactionException`, que virou base abstrata. A regra contábil é a mesma de antes;
+  o que mudou é o diagnóstico: cada violação tem seu `code` na borda
+  (`TRANSACTION_TOO_FEW_ENTRIES` / `TRANSACTION_UNBALANCED`), e o front sabe o que corrigir sem
+  ler texto. Quem já capturava a base continua funcionando — provado em `TransactionTest`.
+- **Todo erro de negócio carrega `code` e `message`.** `code` é o contrato de máquina (o front
+  decide por ele); `message` é o texto legível e hoje espelha `detail`. O vocabulário é fechado
+  em `ErrorCode` e a fábrica é única (`ApiProblems`), para um typo não virar um `code` que
+  nenhum cliente reconhece. 405/415/406/rota inexistente e o 500 não têm `code` — são do
+  framework — e nesses casos o cliente decide pelo status.
+- **O `@RestControllerAdvice` é `@Order(HIGHEST_PRECEDENCE)` por necessidade.** Com
+  `spring.mvc.problemdetails.enabled`, o Boot registra um advice próprio (`@Order(0)`) que
+  também trata 400 de validação, header ausente, JSON torto e tipo inválido. Sem a ordem
+  explícita, era ele quem respondia — e os handlers de 400 do projeto viravam código morto,
+  com o `detail` genérico do Spring. A ordem é o que faz o 400 sair com `code`.
+- **`GET /accounts` compõe o saldo na camada de aplicação.** A porta do ledger ganhou
+  `balancesOf(Collection<UUID>)`, que resolve a página inteira numa agregação só
+  (`GROUP BY a.id`, `LEFT JOIN`), e `AccountQueryService.findPageWithBalances` junta página +
+  saldos. O saldo continua derivado, nunca armazenado, e o cálculo é o mesmo de
+  `balanceOf`: os dois compartilham a constante `SIGNED_ENTRY_AMOUNT` no adaptador, para a
+  lista e a tela da conta não divergirem. O `balanceCents` aparece **só** na listagem;
+  `POST /accounts` e `GET /accounts/{id}` mantêm o contrato antigo (responses separadas).
 - **A validação acontece toda no construtor do domínio**, para que seja impossível construir
   uma transação inválida — inclusive vinda de um futuro adaptador.
 - **O schema não duplica as regras do domínio.** O banco garante `amount_cents > 0`,
@@ -720,8 +798,15 @@ Limitações conhecidas:
 - **`GET /transactions` não tem `total`.** Numa lista por keyset o fim é sinalizado por
   `nextCursor` ausente; contar o histórico inteiro a cada página anularia o ganho de paginar.
   `GET /accounts` tem `total` porque contar contas é barato — a assimetria é decisão.
-- **Sem autenticação.** Qualquer cliente que alcance a porta pode criar conta e postar
-  transação. Não há usuário, dono de conta nem escopo por cliente.
+- **Autenticação mínima, de demo.** HTTP Basic com **um usuário em memória** protege a porta,
+  mas não há cadastro, papéis, dono de conta nem escopo por cliente: qualquer portador da
+  credencial da demo lê e escreve em todo o razão. Não substitui autenticação de produção.
+- **A listagem de contas custa uma query a mais.** `GET /accounts` faz página + `COUNT` +
+  agregação de saldo da página (3 queries, constante no tamanho da página — não 1+N). A
+  agregação é sobre a página, não sobre a tabela, mas ainda é trabalho proporcional ao número de
+  lançamentos das contas listadas: um plano de contas com histórico muito grande pagaria isso
+  a cada leitura. Se virar problema, o caminho é materializar o saldo — decisão que este projeto
+  recusa hoje de propósito.
 - **Leitura header + entries em dois statements.** `findById`/`findByIdempotencyKey` leem o
   cabeçalho e depois os lançamentos sem transação de leitura; uma escrita concorrente entre os
   dois pode produzir leitura inconsistente.
