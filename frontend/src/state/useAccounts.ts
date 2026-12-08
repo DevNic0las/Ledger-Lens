@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchAccountPage } from '@/api';
 import { ApiError } from '@/errors';
 import type { Account, AccountPage } from '@/types';
@@ -14,6 +14,10 @@ export type AccountsState =
 /**
  * Lista o plano de contas com o saldo derivado (`balanceCents`, §6.1) e recarrega
  * quando `refreshToken` muda — é assim que a tela reflete um lançamento recém-gravado.
+ *
+ * Ao recarregar, os dados anteriores continuam disponíveis: sem isso, o painel de
+ * feedback perderia os nomes das contas no exato instante em que mostra a transação
+ * gravada (o reload zera a lista por um instante).
  */
 export function useAccounts(refreshToken: number): {
   state: AccountsState;
@@ -22,20 +26,27 @@ export function useAccounts(refreshToken: number): {
 } {
   const [state, setState] = useState<AccountsState>({ kind: 'loading' });
   const [localToken, setLocalToken] = useState(0);
+  const hasData = useRef(false);
 
   const load = useCallback(async () => {
-    setState({ kind: 'loading' });
+    if (!hasData.current) {
+      setState({ kind: 'loading' });
+    }
     try {
       const page = await fetchAccountPage(0, ACCOUNT_PAGE_SIZE);
+      hasData.current = true;
       setState({ kind: 'ok', page });
     } catch (error) {
-      setState({
-        kind: 'error',
-        message:
-          error instanceof ApiError
-            ? error.message
-            : 'Falha de rede ao listar contas.',
-      });
+      // Um refresh que falha mantém os dados anteriores na tela; só o primeiro erro os zera.
+      setState((current) =>
+        current.kind === 'ok'
+          ? current
+          : {
+              kind: 'error',
+              message:
+                error instanceof ApiError ? error.message : 'Falha de rede ao listar contas.',
+            },
+      );
     }
   }, []);
 

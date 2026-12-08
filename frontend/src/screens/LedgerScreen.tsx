@@ -1,0 +1,76 @@
+import { useState } from 'react';
+import { AccountsPanel } from '@/screens/AccountsPanel';
+import { StatementPanel } from '@/screens/StatementPanel';
+import { TransactionForm } from '@/screens/TransactionForm';
+import { Button } from '@/components/ui/button';
+import { useAccounts } from '@/state/useAccounts';
+import { useStatement } from '@/state/useStatement';
+
+/**
+ * Tela autenticada. Os hooks de dados vivem AQUI, não em `App`: assim nenhuma chamada
+ * acontece antes do login (sem credencial, todo fetch era um 401) e, ao entrar, os
+ * dados carregam com a credencial já registrada.
+ *
+ * O `refreshToken` sobe a cada lançamento bem-sucedido e recarrega contas e extrato:
+ * saldo derivado e extrato refletem o que a API acabou de gravar.
+ */
+export function LedgerScreen({ onSignOut }: { onSignOut: () => void }) {
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+
+  const { state: accountsState, accounts, reload: reloadAccounts } = useAccounts(refreshToken);
+  const statement = useStatement(selectedAccountId, refreshToken);
+
+  const reloadAll = () => {
+    reloadAccounts();
+    statement.reload();
+  };
+
+  return (
+    <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold">LedgerLens</h1>
+          <p className="text-sm text-muted-foreground">
+            Lançamento de dupla entrada com idempotência, sugestão de conta e extrato.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="ghost" size="sm" onClick={reloadAll}>
+            Recarregar
+          </Button>
+          <Button variant="outline" size="sm" onClick={onSignOut}>
+            Sair
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-6">
+          <TransactionForm
+            accounts={accounts}
+            onCommitted={() => setRefreshToken((token) => token + 1)}
+          />
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-6">
+          <AccountsPanel
+            state={accountsState}
+            selectedAccountId={selectedAccountId}
+            onSelect={setSelectedAccountId}
+            onRetry={reloadAccounts}
+          />
+          <StatementPanel
+            transactions={statement.transactions}
+            state={statement.state}
+            hasMore={statement.hasMore}
+            accounts={accounts}
+            selectedAccountId={selectedAccountId}
+            onLoadMore={statement.loadMore}
+            onRetry={statement.reload}
+          />
+        </div>
+      </div>
+    </main>
+  );
+}

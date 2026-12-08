@@ -1,78 +1,18 @@
-import { useState } from 'react';
-import { AccountsPanel } from '@/screens/AccountsPanel';
 import { LoginScreen } from '@/screens/LoginScreen';
-import { StatementPanel } from '@/screens/StatementPanel';
-import { TransactionForm } from '@/screens/TransactionForm';
-import { Button } from '@/components/ui/button';
-import { useAccounts } from '@/state/useAccounts';
+import { LedgerScreen } from '@/screens/LedgerScreen';
 import { useSession } from '@/state/session';
-import { useStatement } from '@/state/useStatement';
 
 /**
- * Tela única "Lançar transação": duas colunas em telas grandes (formulário à esquerda;
- * contas com saldo + extrato à direita) e empilhada no mobile. O `refreshToken` sobe a
- * cada lançamento bem-sucedido e recarrega contas e extrato, sem estado global.
+ * Decide login vs. tela de lançamento. A tela autenticada só é montada depois do login:
+ * é o que impede chamadas sem credencial (401) e garante que os dados carreguem já
+ * autenticados. Duas colunas em telas grandes; empilhada no mobile.
  */
 export default function App() {
   const { session, signIn, signOut } = useSession();
-  const [refreshToken, setRefreshToken] = useState(0);
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
-
-  const { state: accountsState, accounts, reload: reloadAccounts } = useAccounts(refreshToken);
-  const statement = useStatement(selectedAccountId, refreshToken);
 
   if (session === 'logged-out') {
     return <LoginScreen onLoggedIn={signIn} />;
   }
 
-  const afterCommitted = () => setRefreshToken((token) => token + 1);
-  const reloadAll = () => {
-    reloadAccounts();
-    statement.reload();
-  };
-
-  return (
-    <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-semibold">LedgerLens</h1>
-          <p className="text-sm text-muted-foreground">
-            Lançamento de dupla entrada com idempotência, sugestão de conta e extrato.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="ghost" size="sm" onClick={reloadAll}>
-            Recarregar
-          </Button>
-          <Button variant="outline" size="sm" onClick={signOut}>
-            Sair
-          </Button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="flex min-w-0 flex-col gap-6">
-          <TransactionForm accounts={accounts} onCommitted={afterCommitted} />
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-6">
-          <AccountsPanel
-            state={accountsState}
-            selectedAccountId={selectedAccountId}
-            onSelect={setSelectedAccountId}
-            onRetry={reloadAccounts}
-          />
-          <StatementPanel
-            transactions={statement.transactions}
-            state={statement.state}
-            hasMore={statement.hasMore}
-            accounts={accounts}
-            selectedAccountId={selectedAccountId}
-            onLoadMore={statement.loadMore}
-            onRetry={statement.reload}
-          />
-        </div>
-      </div>
-    </main>
-  );
+  return <LedgerScreen onSignOut={signOut} />;
 }
