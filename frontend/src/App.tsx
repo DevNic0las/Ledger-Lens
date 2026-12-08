@@ -1,36 +1,47 @@
 import { useState } from 'react';
-import { AccountsCard } from '@/screens/AccountsCard';
+import { AccountsPanel } from '@/screens/AccountsPanel';
 import { LoginScreen } from '@/screens/LoginScreen';
-import { SuggestionCard } from '@/screens/SuggestionCard';
-import { TransactionsCard } from '@/screens/TransactionsCard';
+import { StatementPanel } from '@/screens/StatementPanel';
+import { TransactionForm } from '@/screens/TransactionForm';
 import { Button } from '@/components/ui/button';
+import { useAccounts } from '@/state/useAccounts';
 import { useSession } from '@/state/session';
+import { useStatement } from '@/state/useStatement';
 
-type Tab = 'sugestao' | 'contas' | 'extrato';
-
-const TABS: Array<{ id: Tab; label: string }> = [
-  { id: 'sugestao', label: 'Sugestão' },
-  { id: 'contas', label: 'Contas' },
-  { id: 'extrato', label: 'Extrato' },
-];
-
+/**
+ * Tela única "Lançar transação": duas colunas em telas grandes (formulário à esquerda;
+ * contas com saldo + extrato à direita) e empilhada no mobile. O `refreshToken` sobe a
+ * cada lançamento bem-sucedido e recarrega contas e extrato, sem estado global.
+ */
 export default function App() {
   const { session, signIn, signOut } = useSession();
-  const [tab, setTab] = useState<Tab>('sugestao');
-  const [retryToken, setRetryToken] = useState(0);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+
+  const { state: accountsState, accounts, reload: reloadAccounts } = useAccounts(refreshToken);
+  const statement = useStatement(selectedAccountId, refreshToken);
 
   if (session === 'logged-out') {
     return <LoginScreen onLoggedIn={signIn} />;
   }
 
-  const retryAll = () => setRetryToken((token) => token + 1);
+  const afterCommitted = () => setRefreshToken((token) => token + 1);
+  const reloadAll = () => {
+    reloadAccounts();
+    statement.reload();
+  };
 
   return (
-    <main className="mx-auto max-w-3xl px-4 py-8">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-semibold">LedgerLens</h1>
+    <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold">LedgerLens</h1>
+          <p className="text-sm text-muted-foreground">
+            Lançamento de dupla entrada com idempotência, sugestão de conta e extrato.
+          </p>
+        </div>
         <div className="flex gap-2">
-          <Button variant="ghost" size="sm" onClick={retryAll}>
+          <Button variant="ghost" size="sm" onClick={reloadAll}>
             Recarregar
           </Button>
           <Button variant="outline" size="sm" onClick={signOut}>
@@ -39,28 +50,29 @@ export default function App() {
         </div>
       </div>
 
-      <div role="tablist" aria-label="Seções" className="mb-4 flex gap-1">
-        {TABS.map((entry) => (
-          <button
-            key={entry.id}
-            role="tab"
-            type="button"
-            aria-selected={tab === entry.id}
-            onClick={() => setTab(entry.id)}
-            className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${
-              tab === entry.id
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-            }`}
-          >
-            {entry.label}
-          </button>
-        ))}
-      </div>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="flex min-w-0 flex-col gap-6">
+          <TransactionForm accounts={accounts} onCommitted={afterCommitted} />
+        </div>
 
-      {tab === 'sugestao' && <SuggestionCard onRetryToken={retryToken} />}
-      {tab === 'contas' && <AccountsCard onRetryToken={retryToken} />}
-      {tab === 'extrato' && <TransactionsCard onRetryToken={retryToken} />}
+        <div className="flex min-w-0 flex-col gap-6">
+          <AccountsPanel
+            state={accountsState}
+            selectedAccountId={selectedAccountId}
+            onSelect={setSelectedAccountId}
+            onRetry={reloadAccounts}
+          />
+          <StatementPanel
+            transactions={statement.transactions}
+            state={statement.state}
+            hasMore={statement.hasMore}
+            accounts={accounts}
+            selectedAccountId={selectedAccountId}
+            onLoadMore={statement.loadMore}
+            onRetry={statement.reload}
+          />
+        </div>
+      </div>
     </main>
   );
 }
