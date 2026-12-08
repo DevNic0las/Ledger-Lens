@@ -185,7 +185,31 @@ describe('buildTransactionRequest', () => {
 
     expect(result.kind).toBe('invalid');
     if (result.kind === 'invalid') {
-      expect(result.entryIssues[0].message).toContain('escolha a conta');
+      expect(result.entryIssues[0]).toEqual({
+        entryKey: expect.any(String),
+        field: 'account',
+        message: expect.stringContaining('escolha a conta'),
+      });
+    }
+  });
+
+  it('atribui o erro ao campo certo (conta vs. valor)', () => {
+    const missingAccount = buildTransactionRequest('x', [
+      entry({ accountId: '', amountText: '10,00' }),
+      entry({ amountText: '10,00' }),
+    ]);
+    expect(missingAccount.kind).toBe('invalid');
+    if (missingAccount.kind === 'invalid') {
+      expect(missingAccount.entryIssues.every((issue) => issue.field === 'account')).toBe(true);
+    }
+
+    const badAmount = buildTransactionRequest('x', [
+      entry({ amountText: 'abc' }),
+      entry({ amountText: '10,00' }),
+    ]);
+    expect(badAmount.kind).toBe('invalid');
+    if (badAmount.kind === 'invalid') {
+      expect(badAmount.entryIssues[0].field).toBe('amount');
     }
   });
 

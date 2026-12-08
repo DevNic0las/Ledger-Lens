@@ -174,7 +174,7 @@ export function TransactionForm({
       setDescriptionError(built.descriptionError);
       const byLine: Record<string, LineError> = {};
       for (const issue of built.entryIssues) {
-        byLine[issue.entryKey] = { amount: issue.message, account: issue.message };
+        byLine[issue.entryKey] = { [issue.field]: issue.message };
       }
       setLineErrors(byLine);
       return;

@@ -29,7 +29,8 @@ export type FormTotals = {
   balanced: boolean;
 };
 
-export type EntryIssue = { entryKey: string; message: string };
+/** Violação de uma linha: `field` diz qual controle destacar na tela. */
+export type EntryIssue = { entryKey: string; field: 'account' | 'amount'; message: string };
 
 export type BuildRequestResult =
   | { kind: 'ok'; request: TransactionRequest }
@@ -96,16 +97,16 @@ export function buildTransactionRequest(description: string, entries: FormEntry[
   for (const [index, entry] of entries.entries()) {
     const label = `Linha ${index + 1}`;
     if (entry.accountId === '') {
-      entryIssues.push({ entryKey: entry.key, message: `${label}: escolha a conta.` });
+      entryIssues.push({ entryKey: entry.key, field: 'account', message: `${label}: escolha a conta.` });
       continue;
     }
     const parsed = parseBrlToCents(entry.amountText);
     if (parsed.kind === 'empty') {
-      entryIssues.push({ entryKey: entry.key, message: `${label}: informe o valor.` });
+      entryIssues.push({ entryKey: entry.key, field: 'amount', message: `${label}: informe o valor.` });
       continue;
     }
     if (parsed.kind === 'invalid') {
-      entryIssues.push({ entryKey: entry.key, message: `${label}: ${parsed.reason}` });
+      entryIssues.push({ entryKey: entry.key, field: 'amount', message: `${label}: ${parsed.reason}` });
       continue;
     }
     requestEntries.push({
@@ -115,8 +116,12 @@ export function buildTransactionRequest(description: string, entries: FormEntry[
     });
   }
 
-  if (requestEntries.length === 0) {
-    entryIssues.push({ entryKey: entries[0]?.key ?? '', message: 'Adicione ao menos um lançamento.' });
+  if (requestEntries.length === 0 && entryIssues.length === 0) {
+    entryIssues.push({
+      entryKey: entries[0]?.key ?? '',
+      field: 'account',
+      message: 'Adicione ao menos um lançamento.',
+    });
   }
 
   if (descriptionError !== null || entryIssues.length > 0) {
