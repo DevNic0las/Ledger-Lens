@@ -96,6 +96,9 @@ class RateLimitTest {
     assertTrue(contentType.contains("application/problem+json"), "content-type: " + contentType);
     assertTrue(limited.body().contains("\"title\""), limited.body());
     assertTrue(limited.body().contains("\"detail\""), limited.body());
+    // O front decide por code que precisa esperar; o texto do detail não é contrato.
+    assertTrue(limited.body().contains("\"code\":\"RATE_LIMITED\""), limited.body());
+    assertTrue(limited.body().contains("\"retryAfterSeconds\""), limited.body());
   }
 
   /** Buckets são por IP: um IP novo tem cota cheia mesmo com outro já estourado. */

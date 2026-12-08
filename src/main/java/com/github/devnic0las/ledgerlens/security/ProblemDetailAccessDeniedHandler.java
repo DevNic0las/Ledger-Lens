@@ -1,5 +1,6 @@
 package com.github.devnic0las.ledgerlens.security;
 
+import com.github.devnic0las.ledgerlens.api.ErrorCode;
 import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -32,6 +33,8 @@ class ProblemDetailAccessDeniedHandler implements AccessDeniedHandler {
     var problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN,
             "You do not have permission to access this resource");
     problem.setTitle("Forbidden");
+    problem.setProperty("code", ErrorCode.FORBIDDEN.code());
+    problem.setProperty("message", "You do not have permission to access this resource");
 
     response.setStatus(HttpStatus.FORBIDDEN.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);

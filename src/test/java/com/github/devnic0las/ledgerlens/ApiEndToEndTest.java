@@ -82,7 +82,7 @@ class ApiEndToEndTest {
   }
 
   @Test
-  void missingAccountsAre422ListingTheIds() throws Exception {
+  void missingAccountsAre422ListingTheIdsAndTheCode() throws Exception {
     jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
     var unknown = UUID.randomUUID();
     var revenue = anAccount("Conta Receita", "REVENUE");
@@ -91,6 +91,72 @@ class ApiEndToEndTest {
 
     assertEquals(422, response.statusCode());
     assertTrue(response.body().contains(unknown.toString()), response.body());
+    // O front decide por code: o mesmo 422 cobre quatro violações diferentes.
+    assertProblemCode(response, "TRANSACTION_ACCOUNT_NOT_FOUND");
+    assertTrue(response.body().contains("\"missingAccountIds\""), response.body());
+  }
+
+  /** Desbalanceada e menos de dois lançamentos são 422 distintos, com code próprio. */
+  @Test
+  void unbalancedAndTooFewEntriesHaveDistinctCodes() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var checking = anAccount("Conta Corrente", "ASSET");
+    var revenue = anAccount("Conta Receita", "REVENUE");
+
+    var unbalanced = post("""
+            {"description":"Torta","entries":[
+              {"accountId":"%s","direction":"DEBIT","amountCents":500},
+              {"accountId":"%s","direction":"CREDIT","amountCents":400}]}
+            """.formatted(checking, revenue), "chave-e2e-torta");
+
+    assertEquals(422, unbalanced.statusCode(), unbalanced.body());
+    assertProblemCode(unbalanced, "TRANSACTION_UNBALANCED");
+
+    var tooFew = post("""
+            {"description":"Um lado só","entries":[
+              {"accountId":"%s","direction":"DEBIT","amountCents":500}]}
+            """.formatted(checking), "chave-e2e-um-lado");
+
+    assertEquals(422, tooFew.statusCode(), tooFew.body());
+    assertProblemCode(tooFew, "TRANSACTION_TOO_FEW_ENTRIES");
+    assertTrue(tooFew.body().contains("at least two entries"), tooFew.body());
+  }
+
+  /** Conflito de idempotência é 409 com code; retry idêntico é 200 sem code. */
+  @Test
+  void idempotencyConflictCarriesItsCode() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var checking = anAccount("Conta Corrente", "ASSET");
+    var revenue = anAccount("Conta Receita", "REVENUE");
+    assertEquals(201, post(body("Pix e2e", checking, revenue, 10_000), "chave-e2e").statusCode());
+
+    var conflict = post(body("Pix outra", checking, revenue, 10_000), "chave-e2e");
+
+    assertEquals(409, conflict.statusCode());
+    assertProblemCode(conflict, "IDEMPOTENCY_KEY_CONFLICT");
+  }
+
+  /** Pedido malformado na borda real tem code; não é só status. */
+  @Test
+  void missingHeaderAndMalformedBodyCarryDistinctCodes() throws Exception {
+    jdbc.sql("TRUNCATE TABLE entry, transaction, account").update();
+    var checking = anAccount("Conta Corrente", "ASSET");
+    var revenue = anAccount("Conta Receita", "REVENUE");
+
+    var noHeader = http.send(request("/transactions")
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body("Pix", checking, revenue, 100)))
+            .build(), HttpResponse.BodyHandlers.ofString());
+    assertEquals(400, noHeader.statusCode(), noHeader.body());
+    assertProblemCode(noHeader, "MISSING_HEADER");
+
+    var malformed = http.send(request("/transactions")
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", "chave-e2e-malformada")
+            .POST(HttpRequest.BodyPublishers.ofString("{ \"description\": "))
+            .build(), HttpResponse.BodyHandlers.ofString());
+    assertEquals(400, malformed.statusCode(), malformed.body());
+    assertProblemCode(malformed, "MALFORMED_REQUEST_BODY");
   }
 
   @Test
@@ -115,10 +181,25 @@ class ApiEndToEndTest {
   }
 
   @Test
-  void unknownAccountBalanceIs404() throws Exception {
+  void unknownAccountBalanceIs404WithItsCode() throws Exception {
     var response = get("/accounts/" + UUID.randomUUID() + "/balance");
 
     assertEquals(404, response.statusCode());
+    assertProblemCode(response, "ACCOUNT_NOT_FOUND");
+  }
+
+  /** Sem credencial: 401 em problem+json, com code e SEM WWW-Authenticate. */
+  @Test
+  void unauthenticatedRequestIs401ProblemJsonWithCode() throws Exception {
+    var response = http.send(HttpRequest.newBuilder(uri("/accounts")).GET().build(),
+            HttpResponse.BodyHandlers.ofString());
+
+    assertEquals(401, response.statusCode());
+    assertEquals("application/problem+json",
+            response.headers().firstValue("Content-Type").orElse(""));
+    assertProblemCode(response, "UNAUTHORIZED");
+    assertTrue(response.headers().firstValue("WWW-Authenticate").isEmpty(),
+            "o 401 não deve trazer WWW-Authenticate");
   }
 
   /**
@@ -223,6 +304,20 @@ class ApiEndToEndTest {
               {"accountId":"%s","direction":"DEBIT","amountCents":%d},
               {"accountId":"%s","direction":"CREDIT","amountCents":%d}]}
             """.formatted(description, debit, cents, credit, cents);
+  }
+
+  /**
+   * Fixa {@code code} no corpo sem trazer uma árvore JSON: é o campo que o front usa para
+   * decidir, e um erro de digitação nele quebraria a tela sem quebrar status nenhum.
+   */
+  private static void assertProblemCode(HttpResponse<String> response, String code) {
+    assertEquals("application/problem+json",
+            response.headers().firstValue("Content-Type").orElse(""),
+            "content-type: " + response.headers());
+    assertTrue(response.body().contains("\"code\":\"" + code + "\""),
+            "esperava code " + code + ", veio: " + response.body());
+    assertTrue(response.body().contains("\"message\":"),
+            "todo erro com code precisa de message: " + response.body());
   }
 
   /** Extrai o campo {@code id} da transação sem trazer uma árvore JSON só para isso. */

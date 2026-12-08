@@ -1,5 +1,6 @@
 package com.github.devnic0las.ledgerlens.security;
 
+import com.github.devnic0las.ledgerlens.api.ErrorCode;
 import tools.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -111,9 +112,12 @@ class RateLimitFilter extends OncePerRequestFilter {
             TimeUnit.NANOSECONDS.toSeconds(probe.getNanosToWaitForRefill()) + 1);
     response.setHeader("Retry-After", Long.toString(retryAfterSeconds));
 
-    var problem = ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS,
-            "Too many requests for this endpoint. Retry after " + retryAfterSeconds + " seconds.");
+    var detail = "Too many requests for this endpoint. Retry after " + retryAfterSeconds + " seconds.";
+    var problem = ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, detail);
     problem.setTitle("Too Many Requests");
+    // code: o front decide por ele que precisa esperar, sem interpretar o texto do detail.
+    problem.setProperty("code", ErrorCode.RATE_LIMITED.code());
+    problem.setProperty("message", detail);
     problem.setProperty("retryAfterSeconds", retryAfterSeconds);
 
     response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());

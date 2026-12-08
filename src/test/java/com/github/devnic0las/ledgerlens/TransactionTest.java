@@ -4,7 +4,8 @@ import com.github.devnic0las.ledgerlens.ledger.domain.Direction;
 import com.github.devnic0las.ledgerlens.ledger.domain.Entry;
 import com.github.devnic0las.ledgerlens.ledger.domain.Transaction;
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.InvalidEntryException;
-import com.github.devnic0las.ledgerlens.ledger.domain.exception.InvalidTransactionException;
+import com.github.devnic0las.ledgerlens.ledger.domain.exception.TooFewEntriesException;
+import com.github.devnic0las.ledgerlens.ledger.domain.exception.UnbalancedTransactionException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -38,11 +39,12 @@ public class TransactionTest   {
 
   @Test
   void shouldRejectTransactionUnbalanced() {
-    var exception = assertThrows(InvalidTransactionException.class, () ->
+    var exception = assertThrows(UnbalancedTransactionException.class, () ->
             pix("chave-1", 10_000, 9_000)
     );
     // A exceção é específica para que a borda HTTP não precise mapear todo
-    // IllegalArgumentException (o que esconderia bug de programação).
+    // IllegalArgumentException (o que esconderia bug de programação), e a subclasse
+    // escolhida é o que dá ao cliente o code TRANSACTION_UNBALANCED.
     assertEquals("Transaction is unbalanced", exception.getMessage());
   }
 
@@ -55,9 +57,31 @@ public class TransactionTest   {
   void shouldRejectEmptyTransaction() {
     var entries = List.<Entry>of();
 
-    assertThrows(InvalidTransactionException.class, () ->
+    assertThrows(TooFewEntriesException.class, () ->
             new Transaction(UUID.randomUUID(), Instant.now(), "Pix", "chave-1", entries)
     );
+  }
+
+  /** Um lançamento só tem o mesmo diagnóstico de zero: o problema é a falta de dois lados. */
+  @Test
+  void shouldRejectTransactionWithASingleEntry() {
+    var entries = List.of(new Entry(UUID.randomUUID(), checkingAccountId, Direction.DEBIT, 100));
+
+    assertThrows(TooFewEntriesException.class, () ->
+            new Transaction(UUID.randomUUID(), Instant.now(), "Pix", "chave-1", entries)
+    );
+  }
+
+  /**
+   * As duas violações contábeis são subtipos de {@code InvalidTransactionException}: quem já
+   * tratava a base continua funcionando, e quem precisa do diagnóstico usa a subclasse.
+   */
+  @Test
+  void specificViolationsAreStillInvalidTransactionExceptions() {
+    assertThrows(com.github.devnic0las.ledgerlens.ledger.domain.exception.InvalidTransactionException.class,
+            () -> pix("chave-1", 10_000, 9_000));
+    assertThrows(com.github.devnic0las.ledgerlens.ledger.domain.exception.InvalidTransactionException.class,
+            () -> new Transaction(UUID.randomUUID(), Instant.now(), "Pix", "chave-1", List.of()));
   }
 
   @Test

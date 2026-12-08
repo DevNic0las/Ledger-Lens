@@ -144,14 +144,16 @@ class TransactionListingControllerTest {
     mvc.perform(get("/transactions").param("limit", "101"))
             .andExpect(status().isBadRequest())
             .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
-            .andExpect(jsonPath("$.title").value("Invalid page size"));
+            .andExpect(jsonPath("$.title").value("Invalid page size"))
+            .andExpect(jsonPath("$.code").value("INVALID_PAGINATION"));
   }
 
   @Test
   void rejectsZeroLimit() throws Exception {
     mvc.perform(get("/transactions").param("limit", "0"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.title").value("Invalid page size"));
+            .andExpect(jsonPath("$.title").value("Invalid page size"))
+            .andExpect(jsonPath("$.code").value("INVALID_PAGINATION"));
   }
 
   @Test
@@ -166,7 +168,8 @@ class TransactionListingControllerTest {
     mvc.perform(get("/transactions").param("cursor", "isto-nao-e-um-cursor"))
             .andExpect(status().isBadRequest())
             .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
-            .andExpect(jsonPath("$.title").value("Invalid cursor"));
+            .andExpect(jsonPath("$.title").value("Invalid cursor"))
+            .andExpect(jsonPath("$.code").value("INVALID_CURSOR"));
   }
 
   @Test
@@ -177,7 +180,8 @@ class TransactionListingControllerTest {
 
     mvc.perform(get("/transactions").param("cursor", token))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.title").value("Invalid cursor"));
+            .andExpect(jsonPath("$.title").value("Invalid cursor"))
+            .andExpect(jsonPath("$.code").value("INVALID_CURSOR"));
   }
 
   // ---------- filtro por conta ----------

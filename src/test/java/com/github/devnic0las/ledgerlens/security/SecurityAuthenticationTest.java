@@ -95,6 +95,8 @@ class SecurityAuthenticationTest {
     assertTrue(contentTypeIsProblemJson(response), "content-type: " + contentType(response));
     assertTrue(response.body().contains("\"title\""), response.body());
     assertTrue(response.body().contains("\"detail\""), response.body());
+    // Mesmo vocabulário de code do resto da API: o front distingue 401 de 403 por code.
+    assertTrue(response.body().contains("\"code\":\"UNAUTHORIZED\""), response.body());
     // Sem WWW-Authenticate de propósito: com ele, o Chrome intercepta o fetch e o app nunca
     // recebe o 401 (login e sessão expirada ficam inutilizáveis no navegador).
     assertTrue(response.headers().firstValue("WWW-Authenticate").isEmpty(),

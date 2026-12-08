@@ -94,7 +94,10 @@ class AccountSuggestionControllerTest {
             .andExpect(status().isBadGateway())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
             .andExpect(jsonPath("$.status").value(502))
-            .andExpect(jsonPath("$.title").value("Suggestion provider failed"));
+            .andExpect(jsonPath("$.title").value("Suggestion provider failed"))
+            .andExpect(jsonPath("$.code").value("SUGGESTION_PROVIDER_UNAVAILABLE"))
+            .andExpect(jsonPath("$.message")
+                    .value("The account suggestion provider is currently unavailable"));
   }
 
   /** O 502 não pode vazar a causa interna: mensagem de exceção, classe ou stack trace. */
@@ -120,7 +123,8 @@ class AccountSuggestionControllerTest {
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{\"description\":\"   \"}"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("INVALID_REQUEST_BODY"));
 
     verifyNoInteractions(suggestionService);
   }
@@ -131,7 +135,8 @@ class AccountSuggestionControllerTest {
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{}"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("INVALID_REQUEST_BODY"));
 
     verifyNoInteractions(suggestionService);
   }
@@ -153,7 +158,8 @@ class AccountSuggestionControllerTest {
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{\"description\":\"" + "a".repeat(201) + "\"}"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("INVALID_REQUEST_BODY"));
 
     verifyNoInteractions(suggestionService);
   }
@@ -164,7 +170,8 @@ class AccountSuggestionControllerTest {
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{ \"description\": "))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("MALFORMED_REQUEST_BODY"));
 
     verifyNoInteractions(suggestionService);
   }

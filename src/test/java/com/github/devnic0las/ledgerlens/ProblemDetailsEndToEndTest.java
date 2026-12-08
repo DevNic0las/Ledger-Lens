@@ -95,6 +95,10 @@ class ProblemDetailsEndToEndTest {
                     """.formatted(UUID.randomUUID(), UUID.randomUUID()))));
 
     assertProblem(response, 422);
+    // Erro de negócio agora carrega code + message; os do framework não carregam e seguem
+    // sendo identificados pelo status.
+    assertTrue(response.body().contains("\"code\":\"TRANSACTION_UNBALANCED\""), response.body());
+    assertTrue(response.body().contains("\"message\":"), response.body());
   }
 
   /**

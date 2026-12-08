@@ -75,7 +75,8 @@ class AccountControllerTest {
             .andExpect(status().isConflict())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
             .andExpect(jsonPath("$.status").value(409))
-            .andExpect(jsonPath("$.title").value("Account already exists"));
+            .andExpect(jsonPath("$.title").value("Account already exists"))
+            .andExpect(jsonPath("$.code").value("ACCOUNT_ALREADY_EXISTS"));
   }
 
   @Test
@@ -165,14 +166,16 @@ class AccountControllerTest {
     mvc.perform(get("/accounts").param("page", "-1"))
             .andExpect(status().isBadRequest())
             .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
-            .andExpect(jsonPath("$.title").value("Invalid pagination"));
+            .andExpect(jsonPath("$.title").value("Invalid pagination"))
+            .andExpect(jsonPath("$.code").value("INVALID_PAGINATION"));
   }
 
   @Test
   void rejectsSizeAboveTheCeiling() throws Exception {
     mvc.perform(get("/accounts").param("size", "201"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.title").value("Invalid pagination"));
+            .andExpect(jsonPath("$.title").value("Invalid pagination"))
+            .andExpect(jsonPath("$.code").value("INVALID_PAGINATION"));
   }
 
   @Test
@@ -204,14 +207,17 @@ class AccountControllerTest {
             .andExpect(status().isNotFound())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
             .andExpect(jsonPath("$.status").value(404))
-            .andExpect(jsonPath("$.title").value("Account not found"));
+            .andExpect(jsonPath("$.title").value("Account not found"))
+            .andExpect(jsonPath("$.code").value("ACCOUNT_NOT_FOUND"));
   }
 
   @Test
   void getMalformedUuidBecomes400() throws Exception {
     mvc.perform(get("/accounts/{id}", "nao-e-uuid"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"))
+            .andExpect(jsonPath("$.message").value("Parameter could not be converted: id"));
   }
 
   // ---------- GET /accounts/{id}/balance ----------
@@ -234,13 +240,15 @@ class AccountControllerTest {
     mvc.perform(get("/accounts/{id}/balance", ACCOUNT_ID))
             .andExpect(status().isNotFound())
             .andExpect(jsonPath("$.status").value(404))
-            .andExpect(jsonPath("$.title").value("Account not found"));
+            .andExpect(jsonPath("$.title").value("Account not found"))
+            .andExpect(jsonPath("$.code").value("ACCOUNT_NOT_FOUND"));
   }
 
   @Test
   void balanceMalformedUuidBecomes400() throws Exception {
     mvc.perform(get("/accounts/{id}/balance", "nao-e-uuid"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.status").value(400));
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"));
   }
 }
