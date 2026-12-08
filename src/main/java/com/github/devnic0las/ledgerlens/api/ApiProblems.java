@@ -35,12 +35,7 @@ public final class ApiProblems {
     return of(code.status(), code, title, message);
   }
 
-  /**
-   * Variante em que o status vem explícito. Existe só para os casos em que o
-   * {@link ErrorCode} representa uma situação e o status precisa seguir outro — hoje nenhum,
-   * mas mantém a fábrica fechada para extensão sem expor {@code ProblemDetail.setProperty}
-   * aos handlers.
-   */
+  /** Variante em que o status vem explícito, para extensão futura. */
   public static ProblemDetail of(HttpStatus status, ErrorCode code, String title, String message) {
     var problem = ProblemDetail.forStatusAndDetail(status, message);
     problem.setTitle(title);

@@ -12,7 +12,6 @@ import com.github.devnic0las.ledgerlens.ledger.domain.exception.TooFewEntriesExc
 import com.github.devnic0las.ledgerlens.ledger.domain.exception.UnbalancedTransactionException;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -190,10 +189,5 @@ class ApiExceptionHandler {
   @ExceptionHandler(InvalidPageSizeException.class)
   ProblemDetail invalidPageSize(InvalidPageSizeException exception) {
     return ApiProblems.of(ErrorCode.INVALID_PAGINATION, "Invalid page size", exception.getMessage());
-  }
-
-  /** Reservado para um handler futuro montar um problema com status explícito e code. */
-  static ProblemDetail problem(HttpStatus status, ErrorCode code, String title, String message) {
-    return ApiProblems.of(status, code, title, message);
   }
 }
