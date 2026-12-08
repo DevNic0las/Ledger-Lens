@@ -59,7 +59,6 @@ HTTP/1.1 401 Unauthorized
 Content-Type: application/problem+json
 
 {
-  "type": "about:blank",
   "title": "Unauthorized",
   "status": 401,
   "detail": "Authentication is required to access this resource",
@@ -138,7 +137,7 @@ Todo erro de negócio tem o formato RFC 9457 **mais dois campos estáveis**:
 
 | Campo | Tipo | Para que serve |
 |---|---|---|
-| `type` | string | URI do tipo do problema. Hoje sempre `"about:blank"` |
+| `type` | string | URI do tipo do problema. **Hoje não é enviado** — pela RFC 9457 a ausência equivale a `"about:blank"`. Não conte com ele |
 | `title` | string | resumo legível, específico do endpoint |
 | `status` | int | o mesmo status HTTP |
 | `detail` | string | explicação legível (compatibilidade RFC 9457) |
@@ -151,7 +150,6 @@ Campos extras por caso: `missingAccountIds` (contas inexistentes numa transaçã
 
 ```json
 {
-  "type": "about:blank",
   "title": "Business rule violated",
   "status": 422,
   "detail": "Transaction is unbalanced",
@@ -530,6 +528,24 @@ possíveis:
 }
 ```
 
+Para corpo interpretável mas inválido (`INVALID_REQUEST_BODY`), o corpo traz também
+`errors`, com uma entrada por campo violado:
+
+```json
+{
+  "title": "Invalid request body",
+  "status": 400,
+  "detail": "One or more fields are missing or invalid",
+  "instance": "/transactions",
+  "code": "INVALID_REQUEST_BODY",
+  "message": "One or more fields are missing or invalid",
+  "errors": ["entries: must not be empty"]
+}
+```
+
+JSON malformado e tipo de campo inválido respondem `MALFORMED_REQUEST_BODY`; parâmetro de
+query/path que não converte (ex.: `accountId` que não é UUID) responde `INVALID_PARAMETER`.
+
 #### Semântica da idempotência (importante para a tela)
 
 - A identidade é `Idempotency-Key` + `description` (byte a byte, **sem** `trim`) + o
@@ -633,8 +649,14 @@ Retry-After: 12
 }
 ```
 
+Verificado contra o servidor real com `RATE_LIMIT_SUGGEST_PER_MINUTE=30`: a 32ª sugestão do
+mesmo IP no mesmo minuto veio `429` com `code: "RATE_LIMITED"`, `Retry-After: 1` e
+`retryAfterSeconds: 1`.
+
 O front deve ler `code === "RATE_LIMITED"`, esperar `Retry-After` (header exposto pelo CORS) ou
-`retryAfterSeconds` e mostrar a mensagem; **nunca** repetir em laço.
+`retryAfterSeconds` e mostrar a mensagem; **nunca** repetir em laço. A sugestão é a única
+chamada que a tela dispara por tecla: aplique debounce (~400 ms) para não consumir uma chamada
+por caractere digitado.
 
 > Como os baldes vivem no processo, **duas instâncias atrás de um load balancer dobram a cota
 > efetiva**. O Render da demo roda uma instância.
