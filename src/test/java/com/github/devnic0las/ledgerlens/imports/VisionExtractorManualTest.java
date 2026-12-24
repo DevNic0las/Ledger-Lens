@@ -31,7 +31,8 @@ class VisionExtractorManualTest {
         VisionProperties props = new VisionProperties(
                 System.getenv("LEDGERLENS_SUGGESTER_BASE_URL"),
                 System.getenv("LEDGERLENS_SUGGESTER_API_KEY"),
-                System.getenv("LEDGERLENS_SUGGESTER_MODEL"));
+                System.getenv("LEDGERLENS_SUGGESTER_MODEL"),
+                System.getenv("LEDGERLENS_SUGGESTER_PATH"));
         VisionExtractor extractor = new VisionExtractor(RestClient.builder(), props);
 
         extractor.extract(Files.readAllBytes(image), contentType);

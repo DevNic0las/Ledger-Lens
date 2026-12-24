@@ -19,7 +19,7 @@ class VisionExtractorTest {
 
     private final VisionExtractor extractor = new VisionExtractor(
             RestClient.builder(),
-            new VisionProperties("https://example.test", "chave-teste", "modelo-teste"));
+            new VisionProperties("https://example.test", "chave-teste", "modelo-teste", null));
 
     @Test
     void parseiaListaSemCercas() {
@@ -132,6 +132,43 @@ class VisionExtractorTest {
     }
 
     @Test
+    void endpointUsaPathConfiguradoDoProvedor() {
+        assertEquals(
+                "https://api-cdn.thehive.ai/api/v3/chat/completions",
+                VisionExtractor.endpoint("https://api-cdn.thehive.ai", "/api/v3/chat/completions"));
+    }
+
+    @Test
+    void endpointUsaChatCompletionsOpenAiPorPadrao() {
+        assertEquals(
+                "https://api.openai.com/v1/chat/completions",
+                VisionExtractor.endpoint("https://api.openai.com", null));
+        assertEquals(
+                "https://api.openai.com/v1/chat/completions",
+                VisionExtractor.endpoint("https://api.openai.com", ""));
+    }
+
+    @Test
+    void endpointNaoDuplicaChatCompletionsQuandoBaseJaTrazOPath() {
+        assertEquals(
+                "https://api-cdn.thehive.ai/api/v3/chat/completions",
+                VisionExtractor.endpoint(
+                        "https://api-cdn.thehive.ai/api/v3/chat/completions", null));
+        assertEquals(
+                "https://api-cdn.thehive.ai/api/v3/chat/completions",
+                VisionExtractor.endpoint(
+                        "https://api-cdn.thehive.ai/api/v3/chat/completions",
+                        "/api/v3/chat/completions"));
+    }
+
+    @Test
+    void endpointNormalizaPathSemBarraInicial() {
+        assertEquals(
+                "https://api-cdn.thehive.ai/api/v3/chat/completions",
+                VisionExtractor.endpoint("https://api-cdn.thehive.ai", "api/v3/chat/completions"));
+    }
+
+    @Test
     void resposta429DoProvedorViraLimiteDeUsoComRetryAfter() throws Exception {
         LimiteDeUsoException excecao = assertThrows(LimiteDeUsoException.class,
                 () -> chamarProvedor(429, "42"));
@@ -162,7 +199,7 @@ class VisionExtractorTest {
             int port = server.getAddress().getPort();
             VisionExtractor local = new VisionExtractor(
                     RestClient.builder(),
-                    new VisionProperties("http://localhost:" + port, "chave-teste", "modelo-teste"));
+                    new VisionProperties("http://localhost:" + port, "chave-teste", "modelo-teste", null));
             local.extract(new byte[]{1, 2, 3}, "image/png");
         } finally {
             server.stop(0);

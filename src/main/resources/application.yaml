@@ -80,6 +80,8 @@ lens:
     url: ${LEDGERLENS_SUGGESTER_BASE_URL:}
     api-key: ${LEDGERLENS_SUGGESTER_API_KEY:}
     model: ${LEDGERLENS_SUGGESTER_MODEL:}
+    # Mesmo path da sugestão de conta (ex.: a Hive usa /api/v3/chat/completions).
+    path: ${LEDGERLENS_SUGGESTER_PATH:}
 
 logging:
   level:

@@ -61,7 +61,7 @@ public class VisionExtractor implements StatementExtractor {
 
     public VisionExtractor(RestClient.Builder builder, VisionProperties props) {
         this.model = props.model();
-        this.endpoint = endpoint(props.url());
+        this.endpoint = endpoint(props.url(), props.path());
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
         requestFactory.setReadTimeout(Duration.ofSeconds(60));
@@ -266,8 +266,21 @@ public class VisionExtractor implements StatementExtractor {
         return matcher.matches() ? matcher.group(1).trim() : trimmed;
     }
 
-    private static String endpoint(String url) {
+    /**
+     * Monta a URL do chat. Usa o mesmo {@code LEDGERLENS_SUGGESTER_PATH} da sugestão de
+     * conta: provedores como a Hive servem em {@code /api/v3/chat/completions}, não no
+     * padrão {@code /v1/chat/completions}. Base que já termina no path de chat não é
+     * duplicada.
+     */
+    static String endpoint(String url, String path) {
         String base = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
-        return base.endsWith("/chat/completions") ? base : base + CHAT_COMPLETIONS_PATH;
+        if (base.endsWith("/chat/completions")) {
+            return base;
+        }
+        String normalizedPath = path == null || path.isBlank() ? CHAT_COMPLETIONS_PATH : path;
+        if (!normalizedPath.startsWith("/")) {
+            normalizedPath = "/" + normalizedPath;
+        }
+        return base.endsWith(normalizedPath) ? base : base + normalizedPath;
     }
 }
