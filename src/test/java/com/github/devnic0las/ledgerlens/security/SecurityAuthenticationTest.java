@@ -48,6 +48,17 @@ class SecurityAuthenticationTest {
     assertEquals(401, response.statusCode());
   }
 
+  /** Fora do modo demo, importar continua exigindo credencial. */
+  @Test
+  void importSemModoDemoExigeAutenticacao() throws Exception {
+    var response = http.send(HttpRequest.newBuilder(uri("/imports"))
+            .header("Content-Type", "multipart/form-data; boundary=x")
+            .POST(HttpRequest.BodyPublishers.ofString("--x--\r\n"))
+            .build(), HttpResponse.BodyHandlers.ofString());
+
+    assertEquals(401, response.statusCode(), response.body());
+  }
+
   @Test
   void credencialErradaResponde401() throws Exception {
     var response = get("/accounts", basic("demo", "senha-errada"));

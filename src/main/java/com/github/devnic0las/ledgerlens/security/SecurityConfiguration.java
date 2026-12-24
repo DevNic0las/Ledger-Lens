@@ -3,6 +3,8 @@ package com.github.devnic0las.ledgerlens.security;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -61,7 +63,9 @@ class SecurityConfiguration {
   SecurityFilterChain securityFilterChain(HttpSecurity http,
                                           ProblemDetailAuthenticationEntryPoint entryPoint,
                                           ProblemDetailAccessDeniedHandler accessDeniedHandler,
-                                          RateLimitFilter rateLimitFilter) throws Exception {
+                                          RateLimitFilter rateLimitFilter,
+                                          Environment environment) throws Exception {
+    boolean demo = demoMode(environment);
     http
             // Sem sessão: cada requisição se autentica pelo header Authorization.
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -74,11 +78,16 @@ class SecurityConfiguration {
             .exceptionHandling(handling -> handling
                     .authenticationEntryPoint(entryPoint)
                     .accessDeniedHandler(accessDeniedHandler))
-            .authorizeHttpRequests(auth -> auth
-                    .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                    .requestMatchers("/actuator/health").permitAll()
-                    .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
-                    .anyRequest().authenticated())
+            .authorizeHttpRequests(auth -> {
+              auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                      .requestMatchers("/actuator/health").permitAll()
+                      .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**", "/error").permitAll();
+              if (demo) {
+                // Somente o POST /imports fica público, e somente em modo demo.
+                auth.requestMatchers(HttpMethod.POST, "/imports").permitAll();
+              }
+              auth.anyRequest().authenticated();
+            })
             // Antes do filtro de autenticação: tentativa com senha errada também paga a cota.
             //
             // A ordem em relação ao CORS é o que importa aqui: o CorsFilter do Spring Security
@@ -90,6 +99,12 @@ class SecurityConfiguration {
             .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter.class);
 
     return http.build();
+  }
+
+  /** Modo demo por perfil {@code demo} ou pela propriedade {@code lens.demo.enabled=true}. */
+  private static boolean demoMode(Environment environment) {
+    return environment.acceptsProfiles(Profiles.of("demo"))
+            || environment.getProperty("lens.demo.enabled", Boolean.class, false);
   }
 
   /**
