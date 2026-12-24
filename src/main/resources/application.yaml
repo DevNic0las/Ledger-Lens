@@ -129,3 +129,10 @@ ledgerlens:
   cors:
     # Origem do front de desenvolvimento; o teste de CORS usa esta lista.
     allowed-origins: http://localhost:5173
+
+management:
+  endpoints:
+    web:
+        exposure:
+          include:
+            - health
