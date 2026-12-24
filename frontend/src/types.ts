@@ -54,3 +54,25 @@ export type TransactionRequest = {
   description: string;
   entries: TransactionRequestEntry[];
 };
+
+/** Corpo de POST /imports (§6.7). `amount`/`balance` são decimais JSON; `balance` pode ser null. */
+export type ImportLineType = 'INCOME' | 'EXPENSE';
+
+export type ImportLine = {
+  date: string;
+  description: string;
+  amount: number;
+  type: ImportLineType;
+  balance: number | null;
+};
+
+export type ImportWarning = {
+  /** Índice base zero da linha citada. */
+  index: number;
+  message: string;
+};
+
+export type ImportResponse = {
+  lines: ImportLine[];
+  warnings: ImportWarning[];
+};

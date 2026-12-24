@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { login } from '@/api';
 import { ApiError } from '@/errors';
+import { demoAccessFromEnv } from '@/state/demoAccess';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -11,6 +12,13 @@ import {
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+
+/**
+ * Variáveis de build: o modo demo só aparece quando VITE_DEMO_MODE=true e a credencial
+ * exclusiva da demo veio no build (ela é pública no bundle — ver state/demoAccess.ts).
+ */
+const DEMO = demoAccessFromEnv(import.meta.env);
 
 type LoginError =
   | { kind: 'invalid' }
@@ -31,8 +39,7 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: (username: string, pas
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<LoginError | null>(null);
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
+  async function doLogin(user: string, pass: string) {
     if (submitting) {
       return;
     }
@@ -40,8 +47,8 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: (username: string, pas
     setError(null);
     try {
       // Sem timeout curto: o backend pode estar em cold start no primeiro acesso.
-      await login({ username: username.trim(), password });
-      onLoggedIn(username.trim(), password);
+      await login({ username: user.trim(), password: pass });
+      onLoggedIn(user.trim(), pass);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setError({ kind: 'invalid' });
@@ -58,6 +65,18 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: (username: string, pas
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    await doLogin(username, password);
+  }
+
+  /** Preenche o formulário com a credencial da demo e entra. */
+  function handleDemo() {
+    setUsername(DEMO.username);
+    setPassword(DEMO.password);
+    void doLogin(DEMO.username, DEMO.password);
   }
 
   const detail =
@@ -109,6 +128,29 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: (username: string, pas
             <Button type="submit" disabled={submitting || username.trim() === '' || password === ''}>
               {submitting ? 'Entrando…' : 'Entrar'}
             </Button>
+
+            {DEMO.enabled && (
+              <Alert>
+                <AlertTitle>Modo demonstração</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    Credencial da demo: usuário{' '}
+                    <span className="font-mono">{DEMO.username}</span>, senha{' '}
+                    <span className="font-mono">{DEMO.password}</span>.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-2"
+                    disabled={submitting}
+                    onClick={handleDemo}
+                  >
+                    {submitting ? 'Entrando…' : 'Entrar como demo'}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
           </form>
         </CardContent>
       </Card>

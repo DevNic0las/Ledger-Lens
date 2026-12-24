@@ -32,6 +32,12 @@ build/
 ### Node / artefatos de build ###
 node_modules/
 dist/
+*.local
+
+### Materiais locais (extratos e prints reais não entram no repositório) ###
+/image.jpeg
+/imagesLens/
+*.local.png
 
 ### Segredos locais ###
 # A chave do sugeridor (LEDGERLENS_SUGGESTER_API_KEY) nunca vai versionada: só por ambiente.

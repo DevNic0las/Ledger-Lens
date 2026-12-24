@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { AccountsPanel } from '@/screens/AccountsPanel';
+import { ImportScreen } from '@/screens/ImportScreen';
 import { StatementPanel } from '@/screens/StatementPanel';
 import { TransactionForm } from '@/screens/TransactionForm';
 import { Button } from '@/components/ui/button';
 import { useAccounts } from '@/state/useAccounts';
 import { useStatement } from '@/state/useStatement';
+
+type ScreenTab = 'lançar' | 'importar';
 
 /**
  * Tela autenticada. Os hooks de dados vivem AQUI, não em `App`: assim nenhuma chamada
@@ -17,6 +20,7 @@ import { useStatement } from '@/state/useStatement';
 export function LedgerScreen({ onSignOut }: { onSignOut: () => void }) {
   const [refreshToken, setRefreshToken] = useState(0);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const [tab, setTab] = useState<ScreenTab>('lançar');
 
   const { state: accountsState, accounts, reload: reloadAccounts } = useAccounts(refreshToken);
   const statement = useStatement(selectedAccountId, refreshToken);
@@ -45,12 +49,37 @@ export function LedgerScreen({ onSignOut }: { onSignOut: () => void }) {
         </div>
       </div>
 
+      <div role="tablist" aria-label="Seções" className="flex w-fit gap-1 rounded-lg border p-1">
+        <Button
+          role="tab"
+          aria-selected={tab === 'lançar'}
+          variant={tab === 'lançar' ? 'secondary' : 'ghost'}
+          size="sm"
+          onClick={() => setTab('lançar')}
+        >
+          Lançar
+        </Button>
+        <Button
+          role="tab"
+          aria-selected={tab === 'importar'}
+          variant={tab === 'importar' ? 'secondary' : 'ghost'}
+          size="sm"
+          onClick={() => setTab('importar')}
+        >
+          Importar extrato
+        </Button>
+      </div>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-6">
-          <TransactionForm
-            accounts={accounts}
-            onCommitted={() => setRefreshToken((token) => token + 1)}
-          />
+          {tab === 'lançar' ? (
+            <TransactionForm
+              accounts={accounts}
+              onCommitted={() => setRefreshToken((token) => token + 1)}
+            />
+          ) : (
+            <ImportScreen />
+          )}
         </div>
 
         <div className="flex min-w-0 flex-col gap-6">
