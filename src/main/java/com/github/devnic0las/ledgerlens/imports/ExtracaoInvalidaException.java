@@ -13,7 +13,7 @@ public class ExtracaoInvalidaException extends RuntimeException {
     }
 
     public ExtracaoInvalidaException(int indiceLinha, String message) {
-        super(indiceLinha >= 0 ? "Linha " + indiceLinha + ": " + message : message);
+        super(indiceLinha >= 0 ? "Line " + indiceLinha + ": " + message : message);
         this.indiceLinha = indiceLinha;
     }
 

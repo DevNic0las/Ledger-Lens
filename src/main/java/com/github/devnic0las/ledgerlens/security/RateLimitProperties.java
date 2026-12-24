@@ -23,5 +23,11 @@ public record RateLimitProperties(
         /** Tempo sem uso após o qual o balde de um IP é descartado do cache. */
         @DefaultValue("10m") Duration bucketTtl,
         /** Teto de baldes em memória, para o mapa não crescer sem limite sob ataque. */
-        @DefaultValue("10000") long maxBuckets) {
+        @DefaultValue("10000") long maxBuckets,
+        /** Chamadas a {@code POST /imports} permitidas por IP na janela configurada. */
+        @DefaultValue("5") int importsPerWindow,
+        /** Janela da cota por IP de {@code POST /imports}. */
+        @DefaultValue("10m") Duration importsWindow,
+        /** Teto diário global de chamadas a {@code POST /imports}, somando todos os IPs. */
+        @DefaultValue("200") int importsGlobalDaily) {
 }

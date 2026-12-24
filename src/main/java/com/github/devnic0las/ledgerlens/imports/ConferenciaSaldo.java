@@ -26,6 +26,20 @@ public final class ConferenciaSaldo {
 
     public List<ExtractedLine> linhasQueNaoBatem(
             List<ExtractedLine> linhas, BigDecimal saldoInicial, BigDecimal saldoFinal) {
+        List<Integer> indices = indicesQueNaoBatem(linhas, saldoInicial, saldoFinal);
+        List<ExtractedLine> divergentes = new ArrayList<>(indices.size());
+        for (int indice : indices) {
+            divergentes.add(linhas.get(indice));
+        }
+        return List.copyOf(divergentes);
+    }
+
+    /**
+     * Índices (base zero) das linhas que não fecham. Quando o saldo de uma linha diverge, o
+     * saldo dela continua sendo a referência para a próxima, como no extrato bancário.
+     */
+    public List<Integer> indicesQueNaoBatem(
+            List<ExtractedLine> linhas, BigDecimal saldoInicial, BigDecimal saldoFinal) {
         if (linhas == null || linhas.isEmpty()) {
             return List.of();
         }
@@ -37,16 +51,17 @@ public final class ConferenciaSaldo {
         return conferirPorSoma(linhas, saldoInicial, saldoFinal);
     }
 
-    private List<ExtractedLine> conferirPorSaldo(List<ExtractedLine> linhas, BigDecimal saldoInicial) {
-        List<ExtractedLine> divergentes = new ArrayList<>();
+    private List<Integer> conferirPorSaldo(List<ExtractedLine> linhas, BigDecimal saldoInicial) {
+        List<Integer> divergentes = new ArrayList<>();
         BigDecimal saldoAnterior = saldoInicial;
-        for (ExtractedLine linha : linhas) {
+        for (int i = 0; i < linhas.size(); i++) {
+            ExtractedLine linha = linhas.get(i);
             if (saldoAnterior != null) {
                 BigDecimal esperado = linha.type() == ExtractedLine.TypeMovement.ENTRY
                         ? saldoAnterior.add(linha.value())
                         : saldoAnterior.subtract(linha.value());
                 if (esperado.compareTo(linha.saldo()) != 0) {
-                    divergentes.add(linha);
+                    divergentes.add(i);
                 }
             }
             saldoAnterior = linha.saldo();
@@ -54,7 +69,7 @@ public final class ConferenciaSaldo {
         return List.copyOf(divergentes);
     }
 
-    private List<ExtractedLine> conferirPorSoma(
+    private List<Integer> conferirPorSoma(
             List<ExtractedLine> linhas, BigDecimal saldoInicial, BigDecimal saldoFinal) {
         if (saldoFinal == null) {
             return List.of();
@@ -66,6 +81,13 @@ public final class ConferenciaSaldo {
                     : soma.subtract(linha.value());
         }
         BigDecimal inicial = saldoInicial == null ? BigDecimal.ZERO : saldoInicial;
-        return inicial.add(soma).compareTo(saldoFinal) == 0 ? List.of() : List.copyOf(linhas);
+        if (inicial.add(soma).compareTo(saldoFinal) == 0) {
+            return List.of();
+        }
+        List<Integer> todos = new ArrayList<>(linhas.size());
+        for (int i = 0; i < linhas.size(); i++) {
+            todos.add(i);
+        }
+        return List.copyOf(todos);
     }
 }

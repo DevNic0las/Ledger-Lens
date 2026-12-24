@@ -2,10 +2,14 @@ package com.github.devnic0las.ledgerlens.imports;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -13,7 +17,9 @@ import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.net.SocketTimeoutException;
 import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -85,14 +91,75 @@ public class VisionExtractor implements StatementExtractor {
                 "temperature", 0,
                 "messages", List.of(message));
 
-        String response = client.post()
-                .uri(endpoint)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(body)
-                .retrieve()
-                .body(String.class);
+        String response;
+        try {
+            response = client.post()
+                    .uri(endpoint)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException exception) {
+            throw translateHttpFailure(exception);
+        } catch (ResourceAccessException exception) {
+            throw translateResourceFailure(exception);
+        } catch (RestClientException exception) {
+            throw new ExtracaoProvedorException(
+                    ExtracaoProvedorException.Tipo.FALHA, "Failed to call vision provider", exception);
+        }
 
+        if (response == null) {
+            throw new ExtracaoProvedorException(
+                    ExtracaoProvedorException.Tipo.FALHA, "Vision provider returned an empty body", null);
+        }
         return parseResponse(response);
+    }
+
+    private static RuntimeException translateHttpFailure(RestClientResponseException exception) {
+        int status = exception.getStatusCode().value();
+        if (status == 429) {
+            return new LimiteDeUsoException(retryAfterSeconds(exception));
+        }
+        return new ExtracaoProvedorException(
+                ExtracaoProvedorException.Tipo.FALHA,
+                "Vision provider returned HTTP " + status,
+                exception);
+    }
+
+    private static long retryAfterSeconds(RestClientResponseException exception) {
+        HttpHeaders headers = exception.getResponseHeaders();
+        String header = headers == null ? null : headers.getFirst(HttpHeaders.RETRY_AFTER);
+        if (header != null && !header.isBlank()) {
+            try {
+                long seconds = Long.parseLong(header.trim());
+                if (seconds > 0) {
+                    return seconds;
+                }
+            } catch (NumberFormatException ignored) {
+                // Header em formato de data HTTP ou inválido: cai no padrão.
+            }
+        }
+        return 60;
+    }
+
+    private static RuntimeException translateResourceFailure(ResourceAccessException exception) {
+        if (isTimeout(exception)) {
+            return new ExtracaoProvedorException(
+                    ExtracaoProvedorException.Tipo.TIMEOUT, "Vision provider timed out", exception);
+        }
+        return new ExtracaoProvedorException(
+                ExtracaoProvedorException.Tipo.FALHA, "Vision provider is unreachable", exception);
+    }
+
+    private static boolean isTimeout(Throwable exception) {
+        Throwable cause = exception;
+        while (cause != null) {
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     List<ExtractedLine> parseResponse(String responseBody) {
@@ -101,10 +168,10 @@ public class VisionExtractor implements StatementExtractor {
             JsonNode envelope = objectMapper.readTree(responseBody);
             content = envelope.path("choices").path(0).path("message").path("content");
         } catch (JacksonException exception) {
-            throw new ExtracaoInvalidaException("Resposta do modelo não é um JSON válido");
+            throw new ExtracaoInvalidaException("Model response is not valid JSON");
         }
         if (!content.isTextual()) {
-            throw new ExtracaoInvalidaException("Resposta do modelo sem choices[0].message.content");
+            throw new ExtracaoInvalidaException("Model response has no choices[0].message.content");
         }
 
         String rawContent = content.asText();
@@ -117,10 +184,10 @@ public class VisionExtractor implements StatementExtractor {
         try {
             root = objectMapper.readTree(stripCodeFence(content));
         } catch (JacksonException exception) {
-            throw new ExtracaoInvalidaException("Conteúdo do modelo não é um JSON válido");
+            throw new ExtracaoInvalidaException("Model content is not valid JSON");
         }
         if (root == null || !root.isArray()) {
-            throw new ExtracaoInvalidaException("Conteúdo do modelo deveria ser uma lista JSON");
+            throw new ExtracaoInvalidaException("Model content must be a JSON list");
         }
 
         List<ExtractedLine> lines = new ArrayList<>();
@@ -132,7 +199,7 @@ public class VisionExtractor implements StatementExtractor {
 
     private static ExtractedLine parseLine(JsonNode node, int index) {
         if (node == null || !node.isObject()) {
-            throw new ExtracaoInvalidaException(index, "linha não é um objeto JSON");
+            throw new ExtracaoInvalidaException(index, "line is not a JSON object");
         }
 
         LocalDate data = parseDate(node.path("data"), index);
@@ -145,41 +212,41 @@ public class VisionExtractor implements StatementExtractor {
 
     private static LocalDate parseDate(JsonNode node, int index) {
         if (!node.isTextual()) {
-            throw new ExtracaoInvalidaException(index, "data inválida");
+            throw new ExtracaoInvalidaException(index, "invalid date");
         }
         try {
             return LocalDate.parse(node.asText(), DATE_FORMAT);
         } catch (DateTimeParseException exception) {
-            throw new ExtracaoInvalidaException(index, "data inválida");
+            throw new ExtracaoInvalidaException(index, "invalid date");
         }
     }
 
     private static String parseDescription(JsonNode node, int index) {
         if (!node.isTextual() || node.asText().isBlank()) {
-            throw new ExtracaoInvalidaException(index, "descrição vazia");
+            throw new ExtracaoInvalidaException(index, "description is empty");
         }
         return node.asText();
     }
 
     private static BigDecimal parsePositiveAmount(JsonNode node, int index) {
         if (!node.isNumber()) {
-            throw new ExtracaoInvalidaException(index, "valor inválido");
+            throw new ExtracaoInvalidaException(index, "invalid amount");
         }
         BigDecimal value = node.decimalValue();
         if (value.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new ExtracaoInvalidaException(index, "valor deve ser maior que zero");
+            throw new ExtracaoInvalidaException(index, "amount must be greater than zero");
         }
         return value;
     }
 
     private static ExtractedLine.TypeMovement parseType(JsonNode node, int index) {
         if (!node.isTextual()) {
-            throw new ExtracaoInvalidaException(index, "tipo inválido");
+            throw new ExtracaoInvalidaException(index, "invalid type");
         }
         return switch (node.asText()) {
             case "ENTRADA" -> ExtractedLine.TypeMovement.ENTRY;
             case "SAIDA" -> ExtractedLine.TypeMovement.EXIT;
-            default -> throw new ExtracaoInvalidaException(index, "tipo inválido");
+            default -> throw new ExtracaoInvalidaException(index, "invalid type");
         };
     }
 
@@ -188,7 +255,7 @@ public class VisionExtractor implements StatementExtractor {
             return null;
         }
         if (!node.isNumber()) {
-            throw new ExtracaoInvalidaException(index, "saldo inválido");
+            throw new ExtracaoInvalidaException(index, "invalid balance");
         }
         return node.decimalValue();
     }

@@ -1,9 +1,12 @@
 package com.github.devnic0las.ledgerlens.imports;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestClient;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.InetSocketAddress;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -68,8 +71,52 @@ class VisionExtractorTest {
                 ExtracaoInvalidaException.class, () -> extractor.parseContent(content));
 
         assertEquals(1, excecao.indiceLinha());
+        assertEquals("Line 1: amount must be greater than zero", excecao.getMessage());
         assertFalse(excecao.getMessage().contains("Saida"));
         assertFalse(excecao.getMessage().contains("-5"));
+    }
+
+    @Test
+    void descricaoNulaLancaExcecaoComIndiceSemVazarDados() {
+        String content = """
+                [
+                  {"data":"01/02/2026","descricao":"Entrada","valor":10.00,"tipo":"ENTRADA","saldo":10.00},
+                  {"data":"02/02/2026","descricao":null,"valor":5.00,"tipo":"SAIDA","saldo":5.00}
+                ]
+                """;
+
+        ExtracaoInvalidaException excecao = assertThrows(
+                ExtracaoInvalidaException.class, () -> extractor.parseContent(content));
+
+        assertEquals(1, excecao.indiceLinha());
+        assertEquals("Line 1: description is empty", excecao.getMessage());
+        assertFalse(excecao.getMessage().contains("5.00"));
+    }
+
+    @Test
+    void dataInvalidaLancaExcecaoComIndice() {
+        String content = """
+                [{"data":"31/02/2026","descricao":"Pix","valor":10.00,"tipo":"ENTRADA","saldo":10.00}]
+                """;
+
+        ExtracaoInvalidaException excecao = assertThrows(
+                ExtracaoInvalidaException.class, () -> extractor.parseContent(content));
+
+        assertEquals(0, excecao.indiceLinha());
+        assertEquals("Line 0: invalid date", excecao.getMessage());
+        assertFalse(excecao.getMessage().contains("Pix"));
+    }
+
+    @Test
+    void saldoAusenteViraNulo() {
+        String content = """
+                [{"data":"01/02/2026","descricao":"Pix","valor":10.00,"tipo":"ENTRADA"}]
+                """;
+
+        List<ExtractedLine> linhas = extractor.parseContent(content);
+
+        assertEquals(1, linhas.size());
+        assertNull(linhas.get(0).saldo());
     }
 
     @Test
@@ -82,5 +129,43 @@ class VisionExtractorTest {
 
         assertEquals(1, linhas.size());
         assertEquals("Pix", linhas.get(0).description());
+    }
+
+    @Test
+    void resposta429DoProvedorViraLimiteDeUsoComRetryAfter() throws Exception {
+        LimiteDeUsoException excecao = assertThrows(LimiteDeUsoException.class,
+                () -> chamarProvedor(429, "42"));
+
+        assertEquals(42, excecao.retryAfterSeconds());
+    }
+
+    @Test
+    void respostaDeErroDoProvedorViraFalha() throws Exception {
+        ExtracaoProvedorException excecao = assertThrows(ExtracaoProvedorException.class,
+                () -> chamarProvedor(500, null));
+
+        assertEquals(ExtracaoProvedorException.Tipo.FALHA, excecao.tipo());
+    }
+
+    private void chamarProvedor(int status, String retryAfter) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if (retryAfter != null) {
+                exchange.getResponseHeaders().add("Retry-After", retryAfter);
+            }
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            VisionExtractor local = new VisionExtractor(
+                    RestClient.builder(),
+                    new VisionProperties("http://localhost:" + port, "chave-teste", "modelo-teste"));
+            local.extract(new byte[]{1, 2, 3}, "image/png");
+        } finally {
+            server.stop(0);
+        }
     }
 }

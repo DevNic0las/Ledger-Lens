@@ -42,6 +42,35 @@ class ConferenciaSaldoTest {
     }
 
     @Test
+    void devolveIndicesDasLinhasQueNaoFecham() {
+        ExtractedLine primeira = new ExtractedLine(
+                LocalDate.of(2026, 2, 1), "Entrada", new BigDecimal("100.00"),
+                ExtractedLine.TypeMovement.ENTRY, new BigDecimal("1100.00"));
+        ExtractedLine segunda = new ExtractedLine(
+                LocalDate.of(2026, 2, 2), "Saida", new BigDecimal("50.00"),
+                ExtractedLine.TypeMovement.EXIT, new BigDecimal("1000.00"));
+
+        List<Integer> indices = conferencia.indicesQueNaoBatem(
+                List.of(primeira, segunda), new BigDecimal("1000.00"), null);
+
+        assertEquals(List.of(1), indices);
+    }
+
+    @Test
+    void semSaldoDevolveTodosOsIndicesQuandoASomaNaoFecha() {
+        List<ExtractedLine> linhas = List.of(
+                new ExtractedLine(LocalDate.of(2026, 2, 1), "Entrada", new BigDecimal("100.00"),
+                        ExtractedLine.TypeMovement.ENTRY, null),
+                new ExtractedLine(LocalDate.of(2026, 2, 2), "Saida", new BigDecimal("50.00"),
+                        ExtractedLine.TypeMovement.EXIT, null));
+
+        assertEquals(List.of(0, 1), conferencia.indicesQueNaoBatem(
+                linhas, new BigDecimal("1000.00"), new BigDecimal("1000.00")));
+        assertTrue(conferencia.indicesQueNaoBatem(
+                linhas, new BigDecimal("1000.00"), new BigDecimal("1050.00")).isEmpty());
+    }
+
+    @Test
     void conferePelaSomaQuandoFaltaSaldo() {
         List<ExtractedLine> linhas = List.of(
                 new ExtractedLine(LocalDate.of(2026, 2, 1), "Entrada", new BigDecimal("100.00"),

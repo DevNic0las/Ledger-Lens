@@ -4,10 +4,11 @@ Este documento é o **contrato vigente** entre o backend e o front para a tela d
 **Lançar transação** (demo de ledger de dupla entrada). Ele foi escrito antes do código da
 tela: o front pode ser implementado contra ele sem ler o código Java.
 
-> **Escopo.** Cobre apenas os endpoints que a tela usa: listar contas (com saldo), ler conta,
-> ler saldo, listar transações, postar transação e sugerir conta. `POST /accounts` é citado
-> aqui só porque já existe e é usado pelo ambiente de desenvolvimento; o formato dele **não
-> muda** neste contrato. Regra de unicidade de conta continua em aberto e não é tratada aqui.
+> **Escopo.** Cobre os endpoints que a tela usa: listar contas (com saldo), ler conta, ler
+> saldo, listar transações, postar transação e sugerir conta, além da importação de extrato
+> por imagem (`POST /imports`). `POST /accounts` é citado aqui só porque já existe e é usado
+> pelo ambiente de desenvolvimento; o formato dele **não muda** neste contrato. Regra de
+> unicidade de conta continua em aberto e não é tratada aqui.
 
 Data do contrato: 07/12/2026. Base: branch `feat/transaction-entry-demo`.
 
@@ -46,7 +47,10 @@ Toda rota exige **HTTP Basic** (`Authorization: Basic base64(usuario:senha)`), e
 
 - `OPTIONS` (preflight CORS);
 - `/actuator/health`;
-- `/swagger-ui/**` e `/v3/api-docs/**`.
+- `/swagger-ui/**` e `/v3/api-docs/**`;
+- `POST /imports`, **somente** no modo demo (`LENS_DEMO_ENABLED=true` — propriedade
+  `lens.demo.enabled` — ou perfil `demo`). Fora dele, `POST /imports` continua exigindo a
+  credencial.
 
 Existe **um único usuário em memória**, definido por `DEMO_USER`/`DEMO_PASSWORD`. Não há
 cadastro, papéis, escopo por cliente nem revogação. O front guarda a credencial **só em
@@ -173,6 +177,13 @@ Campos extras por caso: `missingAccountIds` (contas inexistentes numa transaçã
 | `TRANSACTION_ENTRY_AMOUNT_NOT_POSITIVE` | 422 | algum lançamento com `amountCents <= 0` |
 | `TRANSACTION_ACCOUNT_NOT_FOUND` | 422 | conta citada na transação não existe (inclui `missingAccountIds`) |
 | `SUGGESTION_PROVIDER_UNAVAILABLE` | 502 | o provedor de sugestão falhou (timeout, erro, resposta inválida) |
+| `ARQUIVO_VAZIO` | 400 | `POST /imports` com arquivo vazio |
+| `ARQUIVO_MUITO_GRANDE` | 413 | `POST /imports` com arquivo acima de 5 MB |
+| `FORMATO_NAO_SUPORTADO` | 415 | `POST /imports` com arquivo cujo tipo não tem extrator |
+| `EXTRACAO_INVALIDA` | 422 | linha ou resposta do modelo de visão fora do contrato — ver §6.7 |
+| `LIMITE_DE_USO` | 429 | limite de uso da importação ou do provedor de visão — ver §6.7 e §7 |
+| `PROVEDOR_INDISPONIVEL` | 502 | erro HTTP ou de rede do provedor de visão — ver §6.7 |
+| `TEMPO_LIMITE_EXCEDIDO` | 504 | timeout do provedor de visão — ver §6.7 |
 | `INVALID_REQUEST_BODY` | 400 | corpo interpretável mas inválido: campo obrigatório ausente, texto em branco, lista vazia, valor fora do formato |
 | `MALFORMED_REQUEST_BODY` | 400 | JSON malformado ou valor que não converte para o tipo do campo |
 | `MISSING_HEADER` | 400 | header obrigatório ausente (`Idempotency-Key`) |
@@ -189,7 +200,7 @@ Alguns erros **não** são gerados pelos nossos handlers e não têm `code`:
 |---|---|---|
 | `404` | rota inexistente | `problem+json` com `detail: "No static resource ..."` |
 | `405` | método não suportado na rota | `problem+json` |
-| `415` | `Content-Type` não suportado | `problem+json` |
+| `415` | `Content-Type` da requisição não suportado (fora do arquivo de `POST /imports`, que tem `code` próprio) | `problem+json` |
 | `406` | `Accept` inaceitável | `problem+json` |
 | `500` | erro inesperado (bug) | formato **legado** `{timestamp, status, error, path}`, em `application/json`, **sem** detalhe interno |
 
@@ -629,22 +640,143 @@ mostrar "sugestão indisponível" e deixar o usuário escolher a conta à mão.
 
 ---
 
+### 6.7 `POST /imports` — importar extrato por imagem
+
+Lê um extrato de imagem (captura de tela) e devolve as linhas extraídas e os avisos de
+conferência de saldo. A importação é **stateless**: nada do arquivo nem das linhas é gravado
+em banco ou em disco.
+
+| Item | Valor |
+|---|---|
+| Método / path | `POST /imports` |
+| Headers | `Authorization` (exceto no modo demo), `Content-Type: multipart/form-data; boundary=...` |
+| Multipart `file` | obrigatório; `image/png`, `image/jpeg` ou `image/webp`; até **5 MB** |
+| Multipart `saldoInicial` / `saldoFinal` | parâmetros opcionais (campo multipart ou query), decimais com ponto; usados quando alguma linha não tem saldo |
+
+O extrator é escolhido pelo `Content-Type` do arquivo via `support()`. No modo demo
+(`LENS_DEMO_ENABLED=true` ou perfil `demo`) este `POST` é público; fora dele segue o HTTP Basic
+de §2. O rate limit próprio de `/imports` vale **sempre**, independentemente do modo demo (ver
+§7).
+
+**200 OK** — linhas extraídas na ordem do extrato e avisos de saldo:
+
+```json
+{
+  "lines": [
+    {
+      "date": "2026-02-01",
+      "description": "Pix recebido",
+      "amount": 100.50,
+      "type": "INCOME",
+      "balance": 1100.50
+    },
+    {
+      "date": "2026-02-02",
+      "description": "Compra",
+      "amount": 50.00,
+      "type": "EXPENSE",
+      "balance": 1000.00
+    }
+  ],
+  "warnings": [
+    {"index": 1, "message": "Balance does not match previous transactions"}
+  ]
+}
+```
+
+- `date` é ISO (`yyyy-MM-dd`); `amount` e `balance` são decimais JSON; `type` é `INCOME` ou
+  `EXPENSE`; `balance` pode ser `null` quando o print não mostra o saldo da linha.
+- `warnings[].index` é base zero. Quando todas as linhas têm saldo, a conferência compara
+  o saldo anterior ± `amount` com o `balance` de cada linha. Quando falta saldo em alguma
+  linha, ela compara `saldoInicial` (zero se omitido) + soma das movimentações com
+  `saldoFinal`, e uma divergência aponta todos os índices. **Aviso não é erro:** a resposta
+  continua `200`, com a lista de avisos possivelmente vazia.
+
+**400** — arquivo vazio (`code: "ARQUIVO_VAZIO"`).
+
+**401** — fora do modo demo, sem credencial (`UNAUTHORIZED`). No modo demo, este `POST` não
+exige login.
+
+**413** — arquivo acima de **5 MB** (`code: "ARQUIVO_MUITO_GRANDE"`); o limite também é
+aplicado no multipart do servidor (`spring.servlet.multipart.max-file-size` /
+`max-request-size`).
+
+**415** — nenhum extrator suporta o `Content-Type` do arquivo (`code:
+"FORMATO_NAO_SUPORTADO"`).
+
+**422** — o modelo devolveu linha ou resposta fora do contrato (data inválida, valor não
+positivo, tipo inválido, descrição vazia, JSON inválido) — `code: "EXTRACAO_INVALIDA"`. A
+mensagem aponta o índice da linha e não carrega valor, descrição nem outro dado financeiro:
+
+```json
+{
+  "title": "Invalid extraction",
+  "status": 422,
+  "detail": "Line 1: invalid amount",
+  "instance": "/imports",
+  "code": "EXTRACAO_INVALIDA",
+  "message": "Line 1: invalid amount"
+}
+```
+
+**429** — limite de uso atingido, seja a cota local de `/imports` (por IP ou o teto diário
+global de §7), seja o provedor de visão respondendo `429` — `code: "LIMITE_DE_USO"`. A resposta
+traz o header `Retry-After` (segundos) e o campo `retryAfterSeconds` no corpo; espere esse
+tempo antes de tentar de novo.
+
+```http
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/problem+json
+Retry-After: 30
+```
+
+```json
+{
+  "title": "Too Many Requests",
+  "status": 429,
+  "detail": "Usage limit reached. Retry after 30 seconds.",
+  "instance": "/imports",
+  "code": "LIMITE_DE_USO",
+  "message": "Usage limit reached. Retry after 30 seconds.",
+  "retryAfterSeconds": 30
+}
+```
+
+**502** — o provedor de visão falhou (HTTP de erro, inclusive 5xx, ou falha de rede) — `code:
+"PROVEDOR_INDISPONIVEL"`. O corpo não expõe resposta, URL nem causa interna do provedor.
+
+**504** — o provedor de visão estourou o tempo limite — `code: "TEMPO_LIMITE_EXCEDIDO"`.
+
+Todos os erros seguem o formato de §5 (`application/problem+json` com `code` e `message`).
+
+---
+
 ## 7. Rate limit
 
 Aplicado **por IP, antes da autenticação** (tentar senha errada também paga cota), em memória.
-Duas categorias com baldes **independentes**:
+Três categorias com baldes **independentes**:
 
 | Categoria | Cota **padrão versionada** | Escopo |
 |---|---|---|
 | `POST /transactions/suggest-account` | **5 / min** | por IP |
+| `POST /imports` | **5 / 10 min** + teto global de **200 / dia** | por IP e global (uma instância) |
 | demais endpoints (`/accounts`, `/transactions`, ...) | **60 / min** | por IP |
 | `OPTIONS` (preflight) | **sem cota** | — |
 | `/actuator/health` | **sem cota** | — |
+
+O rate limit de `/imports` vale sempre que o filtro de rate limit estiver habilitado (o padrão),
+não só no modo demo, e é configurável pelas propriedades
+`ledgerlens.rate-limit.imports-per-window`, `imports-window` e `imports-global-daily`
+(variáveis `RATE_LIMIT_IMPORTS_PER_WINDOW`, `RATE_LIMIT_IMPORTS_WINDOW` e
+`RATE_LIMIT_IMPORTS_GLOBAL_DAILY`).
 
 O default **não muda** no código. Para a demo, configure no ambiente do Render:
 
 ```text
 RATE_LIMIT_SUGGEST_PER_MINUTE=30
+RATE_LIMIT_IMPORTS_PER_WINDOW=5
+RATE_LIMIT_IMPORTS_WINDOW=10m
+RATE_LIMIT_IMPORTS_GLOBAL_DAILY=200
 ```
 
 Valor recomendado **30**: a tela chama a sugestão no máximo uma vez por descrição (com
@@ -676,13 +808,20 @@ Verificado contra o servidor real com `RATE_LIMIT_SUGGEST_PER_MINUTE=30`: a 32ª
 mesmo IP no mesmo minuto veio `429` com `code: "RATE_LIMITED"`, `Retry-After: 1` e
 `retryAfterSeconds: 1`.
 
-O front deve ler `code === "RATE_LIMITED"`, esperar `Retry-After` (header exposto pelo CORS) ou
-`retryAfterSeconds` e mostrar a mensagem; **nunca** repetir em laço. A sugestão é a única
-chamada que a tela dispara por tecla: aplique debounce (~400 ms) para não consumir uma chamada
-por caractere digitado.
+No `POST /imports`, o mesmo `429` usa `code: "LIMITE_DE_USO"` (tanto na cota local quanto no
+`429` devolvido pelo provedor de visão), mantendo o formato `problem+json`, o header
+`Retry-After` e o campo `retryAfterSeconds` — ver §6.7.
 
-> Como os baldes vivem no processo, **duas instâncias atrás de um load balancer dobram a cota
-> efetiva**. O Render da demo roda uma instância.
+O front deve ler `code === "RATE_LIMITED"` (em `/imports`, `code === "LIMITE_DE_USO"`), esperar
+`Retry-After` (header exposto pelo CORS) ou `retryAfterSeconds` e mostrar a mensagem; **nunca**
+repetir em laço. A sugestão é a única chamada que a tela dispara por tecla: aplique debounce
+(~400 ms) para não consumir uma chamada por caractere digitado.
+
+> **Limitação (em memória, por instância):** os baldes por IP e o contador diário global vivem
+> no processo. Com N instâncias atrás de um load balancer, a cota efetiva por IP e o teto
+> diário global são multiplicados por N; um restart também zera os contadores. O Render da
+> demo roda uma instância. Para várias instâncias seria necessário um armazenamento
+> compartilhado; sticky session não resolve o teto global.
 
 ---
 
@@ -696,6 +835,7 @@ por caractere digitado.
 | `GET /transactions` | `200`, `400` (`INVALID_PAGINATION`, `INVALID_CURSOR`), `401`, `404` (`ACCOUNT_NOT_FOUND`), `429` |
 | `POST /transactions` | `201`, `200`, `400` (`MISSING_HEADER`, `MALFORMED_REQUEST_BODY`, `INVALID_REQUEST_BODY`), `401`, `409` (`IDEMPOTENCY_KEY_CONFLICT`), `422` (`TRANSACTION_*`), `429` |
 | `POST /transactions/suggest-account` | `200`, `400` (`INVALID_REQUEST_BODY`, `MALFORMED_REQUEST_BODY`), `401`, `429` (`RATE_LIMITED`), `502` (`SUGGESTION_PROVIDER_UNAVAILABLE`) |
+| `POST /imports` | `200`, `400` (`ARQUIVO_VAZIO`), `401` (fora do modo demo), `413` (`ARQUIVO_MUITO_GRANDE`), `415` (`FORMATO_NAO_SUPORTADO`), `422` (`EXTRACAO_INVALIDA`), `429` (`LIMITE_DE_USO`), `502` (`PROVEDOR_INDISPONIVEL`), `504` (`TEMPO_LIMITE_EXCEDIDO`) |
 | `OPTIONS /**` | `200` com headers CORS, **sem auth e sem cota** |
 
 ---
@@ -705,7 +845,12 @@ por caractere digitado.
 1. **Render (API):** definir `DEMO_USER`, `DEMO_PASSWORD`, `SPRING_DATASOURCE_URL` (JDBC),
    `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`,
    `LEDGERLENS_CORS_ALLOWED_ORIGINS=https://<projeto>.pages.dev` e
-   `RATE_LIMIT_SUGGEST_PER_MINUTE=30`. O Flyway aplica as migrations no boot.
+   `RATE_LIMIT_SUGGEST_PER_MINUTE=30`. O Flyway aplica as migrations no boot. Para a
+   importação funcionar: `LEDGERLENS_SUGGESTER_BASE_URL`, `LEDGERLENS_SUGGESTER_API_KEY`,
+   `LEDGERLENS_SUGGESTER_MODEL` (provedor de visão); para liberá-la sem login na demo:
+   `LENS_DEMO_ENABLED=true` (ou perfil `demo`). As cotas de `/imports` podem ser ajustadas
+   por `RATE_LIMIT_IMPORTS_PER_WINDOW`, `RATE_LIMIT_IMPORTS_WINDOW` e
+   `RATE_LIMIT_IMPORTS_GLOBAL_DAILY`.
 2. **Neon (banco):** usar a URL **JDBC** (`jdbc:postgresql://...?sslmode=require`), não a URI
    `postgresql://` do painel.
 3. **Cloudflare Pages (front):** definir `VITE_API_URL=https://<serviço>.onrender.com` no build
@@ -727,3 +872,5 @@ por caractere digitado.
   conta existente. O que mudou foi só o **diagnóstico** mais preciso (dois `code` distintos no
   lugar de um genérico).
 - Nenhum saldo é armazenado: `balanceCents` é sempre derivado dos lançamentos.
+- `POST /imports` é stateless e não altera o ledger: o arquivo e as linhas extraídas não são
+  gravados em banco nem em disco.

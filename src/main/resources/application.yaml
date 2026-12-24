@@ -16,6 +16,14 @@ spring:
     # O schema é 100% Flyway: a V1 cria account/transaction/entry e a V2 a unicidade de
     # nome por moeda. Migração roda no boot.
     enabled: true
+  servlet:
+    multipart:
+      # Extrato é imagem pequena: 5 MB cobre folgadamente uma captura de tela. Acima disso é
+      # 413. O threshold igual ao máximo mantém o upload em memória — a importação é
+      # stateless e nada do arquivo deve ser gravado em disco.
+      max-file-size: 5MB
+      max-request-size: 5MB
+      file-size-threshold: 5MB
   mvc:
     problemdetails:
       # Liga o handler de erros do próprio Spring no formato RFC 9457. Sem isto, os
@@ -50,6 +58,10 @@ ledgerlens:
     default-per-minute: ${RATE_LIMIT_DEFAULT_PER_MINUTE:60}
     bucket-ttl: ${RATE_LIMIT_BUCKET_TTL:10m}
     max-buckets: ${RATE_LIMIT_MAX_BUCKETS:10000}
+    # Importação de extrato: protege o custo do modelo de visão na demo pública.
+    imports-per-window: ${RATE_LIMIT_IMPORTS_PER_WINDOW:5}
+    imports-window: ${RATE_LIMIT_IMPORTS_WINDOW:10m}
+    imports-global-daily: ${RATE_LIMIT_IMPORTS_GLOBAL_DAILY:200}
   cors:
     # Origens autorizadas a chamar a API de um navegador, separadas por vírgula.
     # VAZIO por padrão: em produção nada é liberado por omissão. A origem não pode ter barra
@@ -60,6 +72,10 @@ ledgerlens:
 # Leitura de extrato por imagem (modelo de visão). Reaproveita as variáveis do provedor já
 # usadas pelo sugeridor: sem chave ou URL, a extração não está configurada.
 lens:
+  # Modo demo (também ativado pelo perfil "demo"): libera POST /imports sem autenticação.
+  # Fora dele o endpoint continua exigindo a credencial da API.
+  demo:
+    enabled: ${LENS_DEMO_ENABLED:false}
   vision:
     url: ${LEDGERLENS_SUGGESTER_BASE_URL:}
     api-key: ${LEDGERLENS_SUGGESTER_API_KEY:}
@@ -71,8 +87,9 @@ logging:
     # em toda requisição e não é o nível que se quer esquecido num arquivo versionado. Quem
     # precisar depurar liga por ambiente (LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB=TRACE) sem
     # alterar o repositório.
-    org.springframework.web: INFO
-    org.springframework.security: INFO
+    org.springframework.web: DEBUG
+    org.springframework.security: DEBUG
+
 
 server:
   # O Render termina TLS num proxy e encaminha X-Forwarded-For. Com "framework", o Spring
@@ -94,7 +111,7 @@ ledgerlens:
     password: demo
   cors:
     # Front de desenvolvimento (Vite). Em prod o padrão continua vazio.
-    allowed-origins: http://localhost:5173
+    allowed-origins: ${LEDGERLENS_CORS_ALLOWED_ORIGINS:}
 
 ---
 spring:

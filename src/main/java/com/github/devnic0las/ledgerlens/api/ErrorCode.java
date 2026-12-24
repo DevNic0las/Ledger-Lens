@@ -54,6 +54,27 @@ public enum ErrorCode {
   /** O provedor externo de sugestão falhou. */
   SUGGESTION_PROVIDER_UNAVAILABLE(HttpStatus.BAD_GATEWAY),
 
+  /** Upload de importação com arquivo vazio. */
+  ARQUIVO_VAZIO(HttpStatus.BAD_REQUEST),
+
+  /** Upload de importação acima do limite de tamanho. */
+  ARQUIVO_MUITO_GRANDE(HttpStatus.PAYLOAD_TOO_LARGE),
+
+  /** Nenhum extrator suporta o tipo do arquivo enviado. */
+  FORMATO_NAO_SUPORTADO(HttpStatus.UNSUPPORTED_MEDIA_TYPE),
+
+  /** Resposta ou linha extraída fora do contrato. */
+  EXTRACAO_INVALIDA(HttpStatus.UNPROCESSABLE_ENTITY),
+
+  /** Limite de uso da importação ou do provedor de visão atingido. */
+  LIMITE_DE_USO(HttpStatus.TOO_MANY_REQUESTS),
+
+  /** Timeout ao falar com o provedor de visão. */
+  TEMPO_LIMITE_EXCEDIDO(HttpStatus.GATEWAY_TIMEOUT),
+
+  /** Erro de HTTP ou de rede do provedor de visão. */
+  PROVEDOR_INDISPONIVEL(HttpStatus.BAD_GATEWAY),
+
   /** Corpo interpretável mas inválido: campo obrigatório ausente, branco, lista vazia. */
   INVALID_REQUEST_BODY(HttpStatus.BAD_REQUEST),
 
