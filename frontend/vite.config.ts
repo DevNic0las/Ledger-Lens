@@ -29,6 +29,8 @@ export default defineConfig({
         },
       },
       '/transactions': 'http://localhost:8080',
+      // Importação de extrato (POST /imports, §6.7). Mesma regra do proxy acima.
+      '/imports': 'http://localhost:8080',
     },
   },
   test: {

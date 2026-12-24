@@ -28,14 +28,58 @@ credenciais da demo. A credencial fica **só em memória**: recarregar a aba vol
 - `.env.example` traz `VITE_API_URL`: vazio em dev (proxy do Vite); em produção
   (Cloudflare Pages) recebe a URL pública da API no build.
 
+## Variáveis de build
+
+| Variável | Para que serve |
+|---|---|
+| `VITE_API_URL` | URL pública da API em produção; vazio em dev (proxy do Vite). |
+| `VITE_DEMO_MODE` | `"true"` mostra no login o aviso de demo e o botão **"Entrar como demo"**. |
+| `VITE_DEMO_USER` | Usuário da demo, exibido no aviso e usado pelo botão. |
+| `VITE_DEMO_PASSWORD` | Senha da demo, exibida no aviso e usada pelo botão. |
+
+> **As variáveis `VITE_*` entram no bundle e são públicas.** `VITE_DEMO_USER` e
+> `VITE_DEMO_PASSWORD` devem conter apenas a credencial exclusiva da demo — mesmo critério
+> do `DEMO_USER`/`DEMO_PASSWORD` do backend, que não tem default. Nunca coloque nelas uma
+> credencial real. Para uso local, copie `.env.example` para `.env.local` (ignorado pelo git).
+
 ## A tela
 
-Duas colunas em telas grandes (≥1024px) e empilhada no mobile:
+Duas colunas em telas grandes (≥1024px) e empilhada no mobile. Abas no topo alternam
+**Lançar** e **Importar extrato**; as colunas de contas e extrato valem para as duas:
 
-| Esquerda | Direita |
+| Esquerda (aba Lançar) | Direita |
 |---|---|
 | formulário **Lançar transação** | **Contas** (com saldo derivado) |
 | linhas de débito/crédito, sugestão, totais, feedback | **Extrato** (keyset, filtro por conta) |
+
+| Esquerda (aba Importar extrato) | Direita |
+|---|---|
+| tela **Importar extrato** (abaixo) | mesmas **Contas** e **Extrato** |
+
+### Importação de extrato (POST /imports, §6.7)
+
+- **Aviso fixo**: "Demonstração: não envie extratos reais." A imagem vai para um modelo de
+  visão de provedor externo.
+- **Upload** por botão ou arrastar-e-soltar; o cliente valida tipo (`image/png`, `image/jpeg`,
+  `image/webp`) e tamanho (máx. 5 MB) antes de chamar a API.
+- **Usar extrato de exemplo** envia `public/extrato-exemplo.png`, imagem fictícia versionada
+  com dados inventados.
+- **Leitura** leva ~10s: mensagem de progresso com cronômetro e controles desabilitados.
+- **Revisão editável** das linhas lidas (`lines` do contrato: `date`, `description`,
+  `amount`, `type` `INCOME`/`EXPENSE`, `balance` anulável): editar, remover e adicionar
+  linhas. Linhas citadas em `warnings` ganham destaque e mostram a mensagem.
+- **Resumo**: total de entradas, de saídas e conferência de saldo recalculada ao editar
+  (linha a linha quando todas têm `balance`; senão com `saldoInicial`/`saldoFinal` — os
+  mesmos parâmetros opcionais enviados ao backend).
+- **CSV genérico**: `data;descricao;valor;tipo`, valor com vírgula decimal, UTF-8 com BOM,
+  checkbox para incluir o cabeçalho.
+- **Erros por `code`** (`state/importFeedback.ts`): 413 arquivo grande, 415 formato,
+  422 imagem ilegível (tente um print mais nítido), 429 limite de uso com `Retry-After`,
+  502/504 serviço de leitura indisponível ou lento, 401 sessão expirada (fora do modo demo).
+- **Nada é persistido**: a imagem e as linhas vivem só na memória do componente — sem
+  localStorage, sessionStorage ou IndexedDB; nada financeiro é logado.
+- No modo demo do backend o POST é público; com credencial em memória ela vai no header
+  mesmo assim, então a tela funciona nos dois modos.
 
 ### Formulário de lançamento
 

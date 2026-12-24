@@ -1,4 +1,4 @@
-import type { Account, AccountPage, Transaction, TransactionPage, TransactionRequest } from './types';
+import type { Account, AccountPage, ImportResponse, Transaction, TransactionPage, TransactionRequest } from './types';
 import { ApiError, type Problem } from './errors';
 import type { SuggestOutcome, SuggestionBody } from './state/suggestion';
 
@@ -342,4 +342,90 @@ export async function suggestAccount(description: string): Promise<SuggestOutcom
       }
     : null;
   return { kind: 'ok', body: parsed };
+}
+
+/** Teto do §6.7: 5 MB por arquivo de importação, validado também no cliente. */
+export const IMPORT_MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+/** Tipos de imagem que o backend tem extrator para atender (§6.7). */
+const IMPORT_CONTENT_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+export function isImportContentType(contentType: string): boolean {
+  return IMPORT_CONTENT_TYPES.has(contentType);
+}
+
+/** Centavos → decimal com ponto, sem ponto flutuante (`105050` → `"1050.50"`). */
+function centsToDecimalParam(cents: number): string {
+  const negative = cents < 0;
+  const absolute = (negative ? -cents : cents).toString().padStart(3, '0');
+  const integerPart = absolute.slice(0, -2);
+  return `${negative ? '-' : ''}${integerPart}.${absolute.slice(-2)}`;
+}
+
+function toImportType(value: unknown): 'INCOME' | 'EXPENSE' | null {
+  return value === 'INCOME' || value === 'EXPENSE' ? value : null;
+}
+
+function toImportLine(value: unknown): { line: ImportResponse['lines'][number] } | null {
+  if (!isRecord(value) || typeof value.amount !== 'number' || !Number.isFinite(value.amount)) {
+    return null;
+  }
+  const type = toImportType(value.type);
+  if (type === null) {
+    return null;
+  }
+  return {
+    line: {
+      date: typeof value.date === 'string' ? value.date : '',
+      description: typeof value.description === 'string' ? value.description : '',
+      amount: value.amount,
+      type,
+      balance: typeof value.balance === 'number' && Number.isFinite(value.balance) ? value.balance : null,
+    },
+  };
+}
+
+/**
+ * POST /imports (§6.7) — multipart com a imagem do extrato e saldos opcionais.
+ *
+ * A resposta é stateless (nada é gravado no backend). No modo demo o POST é público;
+ * quando há credencial em memória ela vai junto, então a mesma tela funciona nos dois
+ * modos sem precisar saber em qual o backend está.
+ */
+export async function importStatement(
+  file: File,
+  options: { saldoInicialCents?: number; saldoFinalCents?: number } = {},
+): Promise<ImportResponse> {
+  const form = new FormData();
+  form.append('file', file);
+  if (options.saldoInicialCents !== undefined) {
+    form.append('saldoInicial', centsToDecimalParam(options.saldoInicialCents));
+  }
+  if (options.saldoFinalCents !== undefined) {
+    form.append('saldoFinal', centsToDecimalParam(options.saldoFinalCents));
+  }
+
+  const response = await fetch(url('/imports'), {
+    method: 'POST',
+    headers: authorizationHeader(),
+    body: form,
+  });
+  await assertOk(response);
+
+  const body: unknown = await readJson(response);
+  if (!isRecord(body) || !Array.isArray(body.lines) || !Array.isArray(body.warnings)) {
+    throw new Error('POST /imports não devolveu o envelope esperado');
+  }
+  const lines = body.lines
+    .map(toImportLine)
+    .filter((parsed): parsed is NonNullable<ReturnType<typeof toImportLine>> => parsed !== null)
+    .map((parsed) => parsed.line);
+  const warnings = body.warnings
+    .filter(isRecord)
+    .filter((warning) => typeof warning.message === 'string')
+    .map((warning) => ({
+      index: typeof warning.index === 'number' ? warning.index : -1,
+      message: typeof warning.message === 'string' ? warning.message : '',
+    }));
+  return { lines, warnings };
 }
