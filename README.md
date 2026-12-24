@@ -112,7 +112,7 @@ O datasource é o único obrigatório se você sair do default. As do sugeridor 
 | `LEDGERLENS_SUGGESTER_API_KEY` | vazio | liga o `HttpAccountSuggester`; ausente ou em branco ⇒ fake |
 | `LEDGERLENS_SUGGESTER_BASE_URL` | `https://api.openai.com` | raiz do provedor, **sem path** |
 | `LEDGERLENS_SUGGESTER_MODEL` | `gpt-4o-mini` | nome do modelo no provedor |
-| `LEDGERLENS_SUGGESTER_PATH` | `/v1/chat/completions` | caminho do chat; a Hive usa `/api/v3/chat/completions` |
+| `LEDGERLENS_SUGGESTER_PATH` | `/v1/chat/completions` | caminho do chat, usado pela sugestão de conta e pela importação de extrato; a Hive usa `/api/v3/chat/completions` |
 | `LEDGERLENS_SUGGESTER_TIMEOUT_MS` | `10000` | tempo máximo da chamada; estourar é `502`, não `500` |
 | `LEDGERLENS_SUGGESTER_MAX_CANDIDATES` | `30` | quantas contas vão no prompt |
 | `DEMO_USER` / `DEMO_PASSWORD` | **sem default** | usuário único do HTTP Basic; ausentes, a aplicação **não sobe** |

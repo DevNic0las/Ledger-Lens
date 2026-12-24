@@ -847,7 +847,8 @@ repetir em laço. A sugestão é a única chamada que a tela dispara por tecla: 
    `LEDGERLENS_CORS_ALLOWED_ORIGINS=https://<projeto>.pages.dev` e
    `RATE_LIMIT_SUGGEST_PER_MINUTE=30`. O Flyway aplica as migrations no boot. Para a
    importação funcionar: `LEDGERLENS_SUGGESTER_BASE_URL`, `LEDGERLENS_SUGGESTER_API_KEY`,
-   `LEDGERLENS_SUGGESTER_MODEL` (provedor de visão); para liberá-la sem login na demo:
+   `LEDGERLENS_SUGGESTER_MODEL` e `LEDGERLENS_SUGGESTER_PATH` (provedor de visão — o mesmo
+   path da sugestão de conta; ex.: `/api/v3/chat/completions` na Hive); para liberá-la sem login na demo:
    `LENS_DEMO_ENABLED=true` (ou perfil `demo`). As cotas de `/imports` podem ser ajustadas
    por `RATE_LIMIT_IMPORTS_PER_WINDOW`, `RATE_LIMIT_IMPORTS_WINDOW` e
    `RATE_LIMIT_IMPORTS_GLOBAL_DAILY`.
