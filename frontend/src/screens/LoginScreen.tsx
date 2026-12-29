@@ -2,13 +2,14 @@ import { useState, type FormEvent } from 'react';
 import { login } from '@/api';
 import { ApiError } from '@/errors';
 import { demoAccessFromEnv } from '@/state/demoAccess';
+import { QUIET_LINK_CLASS } from '@/lib/linkStyles';
+import { SiteLink } from '@/components/SiteLink';
 import { Button } from '@/components/ui/button';
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -85,10 +86,14 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: (username: string, pas
       : MESSAGES[error?.kind ?? 'unexpected'];
 
   return (
-    <main className="mx-auto flex min-h-dvh max-w-sm items-center px-4">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="mx-auto flex min-h-dvh max-w-sm flex-col items-center justify-center gap-4 px-4 py-10 outline-none"
+    >
       <Card className="w-full">
         <CardHeader>
-          <CardTitle>LedgerLens</CardTitle>
+          <h1 className="font-heading text-base leading-snug font-medium">LedgerLens</h1>
           <CardDescription>Entre com as credenciais da demo.</CardDescription>
         </CardHeader>
         <CardContent>
@@ -154,6 +159,15 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: (username: string, pas
           </form>
         </CardContent>
       </Card>
+      <nav aria-label="Links do site" className="flex items-center gap-3 text-sm text-muted-foreground">
+        <SiteLink href="/" className={QUIET_LINK_CLASS}>
+          Início
+        </SiteLink>
+        <span aria-hidden="true">·</span>
+        <SiteLink href="/sobre" className={QUIET_LINK_CLASS}>
+          Sobre o projeto
+        </SiteLink>
+      </nav>
     </main>
   );
 }

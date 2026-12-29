@@ -48,3 +48,6 @@ dist/
 
 ### VS Code ###
 .vscode/
+
+### Artefatos de execução (swe-team) ###
+.swe/
