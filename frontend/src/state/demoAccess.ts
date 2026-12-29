@@ -1,12 +1,14 @@
 /**
- * Modo demo da tela de login, vindo de variáveis de build (não de runtime):
+ * Modo demo, vindo de variáveis de build (não de runtime):
  *
- * - `VITE_DEMO_MODE=true` liga o aviso e o botão "Entrar como demo";
- * - `VITE_DEMO_USER` / `VITE_DEMO_PASSWORD` são a credencial EXCLUSIVA da demo.
+ * - `VITE_DEMO_MODE=true` liga o aviso e o botão "Entrar como demo" no login;
+ * - `VITE_DEMO_USER` / `VITE_DEMO_PASSWORD` são a credencial EXCLUSIVA da demo;
+ * - com as três variáveis, `/app?demo=1` tenta validar a API e entra direto, sem formulário.
  *
- * Esses valores entram no bundle e são PÚBLICOS — nunca coloque aqui uma credencial real,
+ * Esses valores entram no bundle e são PÚBLICOS. Nunca coloque aqui uma credencial real,
  * pela mesma razão pela qual `DEMO_USER`/`DEMO_PASSWORD` do backend não têm default.
- * Sem o modo ligado (ou sem credencial completa), nada aparece na tela.
+ * Sem o modo ligado (ou sem credencial completa), a entrada direta mostra a falha de
+ * configuração e o botão "Tentar de novo"; o formulário de login não aparece nesse fluxo.
  */
 export type DemoAccess = {
   enabled: boolean;

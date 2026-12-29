@@ -1,11 +1,12 @@
 # LedgerLens — front
 
-Tela de produto **Lançar transação** do LedgerLens: lançamento de dupla entrada com
-idempotência, sugestão de conta e extrato, consumindo a API do backend conforme o
-contrato em [`docs/api-contract.md`](../docs/api-contract.md) (commit `88387ac`).
+Páginas públicas **index** e **sobre** do LedgerLens e tela de produto **Lançar transação**:
+lançamento de dupla entrada com idempotência, sugestão de conta e extrato, consumindo a API do
+backend conforme o contrato em [`docs/api-contract.md`](../docs/api-contract.md) (commit
+`88387ac`).
 
 React 19 + Vite 8 + TypeScript strict + Tailwind 4 + componentes shadcn (base-ui).
-Sem biblioteca HTTP nem de estado: `fetch` e hooks.
+Sem biblioteca HTTP, de estado ou de roteamento: `fetch`, hooks e History API.
 
 ## Como rodar
 
@@ -19,28 +20,73 @@ npm install
 npm run dev
 ```
 
-Abra o endereço que o Vite imprimir (padrão `http://localhost:5173`) e entre com as
-credenciais da demo. A credencial fica **só em memória**: recarregar a aba volta ao login.
+Abra o endereço que o Vite imprimir (padrão `http://localhost:5173`): a raiz é a página
+index. O botão **Abrir demo** leva a `/app?demo=1`. Com `VITE_DEMO_MODE=true` e
+`VITE_DEMO_USER`/`VITE_DEMO_PASSWORD` definidos no build, a tela valida a API e a credencial
+antes de entrar, sem passar pelo formulário. Se a configuração faltar ou a API não responder,
+`/app?demo=1` mostra uma mensagem e o botão **Tentar de novo**, sem cair no login. A credencial
+manual de `/app` fica **só em memória**: recarregar a aba volta ao login.
 
-- `npm test` — testes unitários (dinheiro, idempotência, feedback por `code`, sugestão, formulário).
+- `npm test` — testes unitários (rotas, entrada da demo, dinheiro, idempotência, feedback por
+  `code`, sugestão, formulário).
 - `npm run lint` — checagem de tipos (`tsc --noEmit`).
 - `npm run build` — checagem de tipos + bundle de produção em `dist/`.
-- `.env.example` traz `VITE_API_URL`: vazio em dev (proxy do Vite); em produção
-  (Cloudflare Pages) recebe a URL pública da API no build.
+- `.env.example` traz todas as variáveis de build. Copie para `.env.local` em dev (ignorado
+  pelo git) e preencha também no build do Cloudflare Pages. `VITE_API_URL` fica vazio em dev
+  (proxy do Vite) e recebe a URL pública da API em produção.
 
 ## Variáveis de build
 
 | Variável | Para que serve |
 |---|---|
 | `VITE_API_URL` | URL pública da API em produção; vazio em dev (proxy do Vite). |
-| `VITE_DEMO_MODE` | `"true"` mostra no login o aviso de demo e o botão **"Entrar como demo"**. |
-| `VITE_DEMO_USER` | Usuário da demo, exibido no aviso e usado pelo botão. |
-| `VITE_DEMO_PASSWORD` | Senha da demo, exibida no aviso e usada pelo botão. |
+| `VITE_DEMO_MODE` | `"true"` liga o aviso e o botão **"Entrar como demo"** no login e, junto com as duas variáveis abaixo, a entrada direta em `/app?demo=1`. |
+| `VITE_DEMO_USER` | Usuário da demo, exibido no aviso e usado no login de demo e na entrada direta. |
+| `VITE_DEMO_PASSWORD` | Senha da demo, exibida no aviso e usada no login de demo e na entrada direta. |
 
 > **As variáveis `VITE_*` entram no bundle e são públicas.** `VITE_DEMO_USER` e
 > `VITE_DEMO_PASSWORD` devem conter apenas a credencial exclusiva da demo — mesmo critério
 > do `DEMO_USER`/`DEMO_PASSWORD` do backend, que não tem default. Nunca coloque nelas uma
-> credencial real. Para uso local, copie `.env.example` para `.env.local` (ignorado pelo git).
+> credencial real. Para uso local, copie `.env.example` para `.env.local` (ignorado pelo git)
+> e reinicie `npm run dev`; o Vite só substitui `VITE_*` no boot.
+>
+> Em **Cloudflare Pages**, configure as mesmas variáveis no build (Production e, se usar,
+> Preview): `VITE_API_URL` com a URL pública da API, `VITE_DEMO_MODE=true` e
+> `VITE_DEMO_USER`/`VITE_DEMO_PASSWORD` iguais às do backend. Variáveis `VITE_*` são assadas
+> no bundle, então mudar uma exige novo deploy.
+>
+> Na entrada de `/app?demo=1`, o frontend chama `GET /accounts?page=0&size=1` com a credencial
+> de demo, com timeout de 15 s. API fora do ar, timeout, 401, 429 ou variável ausente viram
+> mensagem e **Tentar de novo**; o formulário de login não aparece nesse fluxo.
+
+## Páginas
+
+Rotas limpas via History API (`src/routes.ts`, `src/state/router.ts`), sem biblioteca nova.
+
+| Rota | Conteúdo |
+|---|---|
+| `/` | Index: problema, solução de dupla entrada, IA com o teste manual de 03/12/2026, decisões técnicas e links. Estática, sem chamadas à API. |
+| `/sobre` | Arquitetura em camadas, limitações da demo e links. Estática, sem chamadas à API. |
+| `/app` | Área autenticada: login (credencial em memória) ou tela de lançamento. |
+| `/app?demo=1` | Entrada direta da demo: mostra "iniciando a demo...", valida a API e a credencial pública e só então abre a tela de lançamento. Sem `VITE_DEMO_*`, com API fora do ar, timeout, 401 ou 429, mostra mensagem e **Tentar de novo**, sem formulário de login. |
+| qualquer outra | Fallback 404 com links para o início e a demo. |
+
+- `SiteLink` mantém `<a href>` de verdade e intercepta só o clique simples em caminho interno
+  (Ctrl/Cmd/clique do meio continuam abrindo em nova aba). Back/forward usam `popstate`.
+- `useRoute` lê `window.location`; `App` deriva `document.title` e a meta description da rota.
+  Depois de uma troca de rota ou de sessão, o foco vai para o `<main id="main-content">`
+  (inclusive nas telas de login e do app); home, sobre e 404 têm skip link.
+- Em `/app?demo=1`, a tentativa é feita pelo `DemoEntryScreen`; falha vira mensagem e botão
+  **Tentar de novo**, sem login. **Sair** substitui a URL por `/app`, sem o parâmetro que faz a
+  entrada direta, para não reentrar em seguida.
+- `public/_redirects` (`/* /index.html 200`) faz o Cloudflare Pages servir o bundle estático em
+  `/sobre` e `/app` quando a URL é aberta direto.
+- A index e a página sobre usam só HTML semântico, tipografia, divisórias e um exemplo em tabela.
+  Os componentes decorativos da criação anterior (`grid-pattern`, `shine-border`, `bento-grid` e
+  `ProductPreview`) foram removidos.
+- Os exemplos da IA na index vieram do teste manual de 03/12/2026: `supermercado extra compra
+  do mes` aponta para `Mercado` com confiança `0.95`; `PIX JOÃO` fica com `0.45`, abaixo do
+  limiar de `0.5`, e sem conta sugerida.
 
 ## A tela
 
@@ -97,8 +143,9 @@ Duas colunas em telas grandes (≥1024px) e empilhada no mobile. Abas no topo al
 ### Sugestão de conta
 
 - `POST /transactions/suggest-account` com **debounce de 400 ms** enquanto a descrição é digitada.
-- Mostra a conta sugerida e a confiança (ex.: `Alimentação — 97%`) e permite **aplicar a
-  sugestão a uma linha**; o usuário sempre pode trocar pelo select.
+- Mostra a conta sugerida e a confiança (nos testes manuais de 03/12/2026: `supermercado extra
+  compra do mes` → `Mercado`, confiança `0.95`; `PIX JOÃO` → sem conta, confiança `0.45`) e
+  permite **aplicar a sugestão a uma linha**; o usuário sempre pode trocar pelo select.
 - **Nunca chama a API para descrição vazia** (ou acima de 200 caracteres).
 - **Resposta obsoleta é descartada**: cada mudança de descrição incrementa uma sequência e
   só a resposta da sequência corrente vira estado (sem corrida entre requisições).
@@ -178,9 +225,11 @@ src/
   api.ts                  fetch + parse defensivo das respostas
   errors.ts               Problem (RFC 9457 + code/message) e ApiError
   types.ts                tipos do contrato (dinheiro em centavos)
+  routes.ts               pathname → rota, entrada da demo, título/descrição
   lib/
     money.ts              BRL ↔ centavos com BigInt (parse e formatação)
     format.ts             formatação de exibição (R$, data, confiança, tipo, direção)
+    links.ts              URL do repositório
   state/
     idempotency.ts        quando reusar vs. gerar nova chave
     postFeedback.ts       status/code → feedback da tela (+ badge HTTP)
@@ -188,13 +237,25 @@ src/
     transactionForm.ts    modelo do formulário: totais, validação, request
     useAccountSuggestion.ts  debounce de 400 ms + descarte de resposta obsoleta
     useAccounts.ts / useStatement.ts  carregamento das listas
+    router.ts             History API (pushState + popstate + evento interno)
+    useRoute.ts           assina a URL e espelha a rota
+    demoEntry.ts          valida config + login da demo, timeout e erros tipados
     session.ts            Basic em memória (nunca persistido)
+  components/
+    SiteLink.tsx          <a href> com navegação SPA em clique simples
+    layout/               SiteHeader (nav + menu mobile), SiteFooter, MarketingLayout
+    site/                 Section, DemoLinks, InlineCode
+    home/                 ProblemSection, SolutionSection, SuggestionSection,
+                          DecisionsSection, LinksSection
+    about/                ArchitectureSection, LimitationsSection
+    ui/                   componentes shadcn
   screens/
+    HomeScreen.tsx  AboutScreen.tsx  NotFoundScreen.tsx  DemoEntryScreen.tsx
     LoginScreen.tsx  LedgerScreen.tsx  TransactionForm.tsx
     AccountsPanel.tsx  StatementPanel.tsx  TransactionSummary.tsx
 ```
 
-A lógica que merece teste está fora do JSX, em módulos puros: `money`, `idempotency`,
+A lógica que merece teste está fora do JSX, em módulos puros: `routes`, `money`, `idempotency`,
 `postFeedback`, `suggestion` e `transactionForm` têm testes unitários ao lado.
 
 ## Como o front fala com o backend
@@ -210,4 +271,5 @@ a origem do Pages em `LEDGERLENS_CORS_ALLOWED_ORIGINS` (§1 e §3 do contrato).
 Runtime: `tailwindcss` + `@tailwindcss/vite`, `@base-ui/react`,
 `class-variance-authority`, `cn`, `lucide-react`, `tw-animate-css`, `shadcn`,
 `@fontsource-variable/geist`. Componentes shadcn em `src/components/ui/`: alert, badge,
-button, card, input, label, select, skeleton, table.
+button, card, input, label, select, skeleton, table. `lucide-react` fica só com o ícone do menu
+mobile e os seletores; não há mais componentes decorativos de animação.

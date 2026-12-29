@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   clearCredentials,
   hasCredentials,
@@ -9,10 +9,12 @@ import {
 type Session = 'checking' | 'logged-out' | 'logged-in';
 
 /**
- * Decide entre login e app por estado em memória — sem roteador, sem persistência.
- * Recarregar a aba sempre volta ao login: as credenciais só existem no JavaScript vivo.
- * Um 401 em qualquer chamada depois do login (credencial revogada, backend reiniciado)
- * derruba a sessão pelo handler registrado em `api.ts`.
+ * Decide entre login e app por estado em memória, sem persistência. A rota (`/app`) diz
+ * que é a área autenticada; a sessão decide se mostra login ou a tela de lançamento.
+ * A credencial manual só existe no JavaScript vivo: recarregar a aba volta ao login. A
+ * entrada direta da demo (`/app?demo=1`) só define a sessão depois que a API valida a
+ * credencial pública do build. Um 401 em qualquer chamada depois do login (credencial
+ * revogada, backend reiniciado) derruba a sessão pelo handler registrado em `api.ts`.
  */
 export function useSession(): {
   session: Session;
@@ -26,15 +28,15 @@ export function useSession(): {
     return () => setUnauthorizedHandler(null);
   }, []);
 
-  function signIn(username: string, password: string) {
+  const signIn = useCallback((username: string, password: string) => {
     setCredentials({ username, password });
     setSession('logged-in');
-  }
+  }, []);
 
-  function signOut() {
+  const signOut = useCallback(() => {
     clearCredentials();
     setSession('logged-out');
-  }
+  }, []);
 
   return { session, signIn, signOut };
 }

@@ -3,7 +3,9 @@ import { AccountsPanel } from '@/screens/AccountsPanel';
 import { ImportScreen } from '@/screens/ImportScreen';
 import { StatementPanel } from '@/screens/StatementPanel';
 import { TransactionForm } from '@/screens/TransactionForm';
-import { Button } from '@/components/ui/button';
+import { SiteLink } from '@/components/SiteLink';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { useAccounts } from '@/state/useAccounts';
 import { useStatement } from '@/state/useStatement';
 
@@ -31,7 +33,11 @@ export function LedgerScreen({ onSignOut }: { onSignOut: () => void }) {
   };
 
   return (
-    <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 outline-none"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold">LedgerLens</h1>
@@ -40,6 +46,12 @@ export function LedgerScreen({ onSignOut }: { onSignOut: () => void }) {
           </p>
         </div>
         <div className="flex gap-2">
+          <SiteLink
+            href="/"
+            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }))}
+          >
+            Início
+          </SiteLink>
           <Button variant="ghost" size="sm" onClick={reloadAll}>
             Recarregar
           </Button>

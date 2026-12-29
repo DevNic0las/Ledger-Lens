@@ -170,10 +170,14 @@ function toAccount(value: unknown): Account | null {
  * com ele, o Chrome abre o popup nativo de autenticação e o `fetch` nunca entrega o 401
  * ao app. Sem ele, o app recebe o 401 e mostra "Usuário ou senha inválidos".
  */
-export async function login(credentials: Credentials): Promise<void> {
+export async function login(
+  credentials: Credentials,
+  options: { signal?: AbortSignal } = {},
+): Promise<void> {
   const encoded = btoa(`${credentials.username}:${credentials.password}`);
   const response = await fetch(url('/accounts?page=0&size=1'), {
     headers: { Authorization: `Basic ${encoded}` },
+    signal: options.signal,
   });
   await assertOk(response);
 }
